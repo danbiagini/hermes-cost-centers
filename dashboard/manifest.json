@@ -3,7 +3,7 @@
   "label": "Budgets",
   "description": "Spend per cost center against its monthly budget and pace, and the budgets themselves.",
   "icon": "BarChart3",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "tab": { "path": "/budgets", "position": "after:analytics" },
   "slots": ["analytics:bottom"],
   "entry": "dist/index.js",
