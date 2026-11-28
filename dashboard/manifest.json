@@ -1,7 +1,7 @@
 {
   "name": "hermes-cost-centers",
   "label": "Budgets",
-  "description": "Spend per cost center against its monthly budget and pace. Read-only.",
+  "description": "Spend per cost center against its monthly budget and pace, and the budgets themselves.",
   "icon": "BarChart3",
   "version": "0.1.0",
   "tab": { "path": "/budgets", "position": "after:analytics" },

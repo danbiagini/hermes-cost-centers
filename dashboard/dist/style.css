@@ -25,3 +25,13 @@
 .hcc-share { position: absolute; left: 0; right: 0; border-top: 1px dashed currentColor; opacity: 0.5; pointer-events: none; }
 .hcc-axis { display: flex; justify-content: space-between; font-size: 0.75em; opacity: 0.65; margin-top: 0.2rem; }
 .hcc-summary { padding: 0.5rem 0; opacity: 0.8; font-size: 0.9em; }
+.hcc-banner-info { background: rgba(59, 130, 246, 0.12); border-color: rgba(59, 130, 246, 0.45); margin-bottom: 0.75rem; }
+.hcc-settings-head { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+.hcc-link { background: none; border: none; color: inherit; text-decoration: underline; cursor: pointer; opacity: 0.8; padding: 0; font: inherit; }
+.hcc-grid { display: flex; flex-wrap: wrap; gap: 1rem 2rem; margin-bottom: 1rem; }
+.hcc-field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9em; }
+.hcc-field-label { font-weight: 500; opacity: 0.8; }
+.hcc-input { max-width: 100%; padding: 0.3rem 0.45rem; border-radius: 4px; border: 1px solid rgba(127, 127, 127, 0.4); background: transparent; color: inherit; font: inherit; }
+.hcc-input:disabled { opacity: 0.6; }
+.hcc-note { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.75; font-size: 0.85em; }
+.hcc-save { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; margin: 1rem 0 0.5rem; }

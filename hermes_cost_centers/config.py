@@ -57,6 +57,13 @@ class CostCenter:
     sources: tuple[str, ...]
     monthly_usd: Optional[float]  # None = unset: tracked, never enforced
     pace: Pace = field(default_factory=Pace)
+    # Free text for the operator: why the number is what it is. A save from the
+    # Budgets page prepends its dated reason here.
+    note: Optional[str] = None
+    # A free label for grouping (e.g. line, function, infra). Nothing reads it.
+    kind: Optional[str] = None
+    # Whether this cost center may start coding agents. Off unless switched on.
+    coding_agents: bool = False
 
     @property
     def budgeted(self) -> bool:
@@ -69,6 +76,7 @@ class Config:
     timezone: ZoneInfo
     target_usd: Optional[float] = None
     hard_usd: Optional[float] = None
+    account_note: Optional[str] = None
     # Days of trailing spend the account projection runs at; None is the
     # month-to-date average.
     projection_days: Optional[float] = None
@@ -81,6 +89,10 @@ class Config:
     enforce: "Enforce" = field(default_factory=lambda: Enforce())
     urgent: "Urgent" = field(default_factory=lambda: Urgent())
     kanban: dict[str, Any] = field(default_factory=dict)
+    # The Budgets page may edit this file. False for a file generated from
+    # somewhere else, which would overwrite the edit; `edit_note` says where.
+    edit_enabled: bool = True
+    edit_note: Optional[str] = None
 
     def center_for(self, source: str) -> Optional[str]:
         for center in self.cost_centers.values():
@@ -113,6 +125,20 @@ def _number(value: Any, where: str) -> Optional[float]:
     if value < 0:
         raise ConfigError(f"{where}: must not be negative")
     return float(value)
+
+
+def _text(value: Any, where: str) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"{where}: expected text or null, got {value!r}")
+    return value
+
+
+def _bool(value: Any, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{where}: expected true or false")
+    return value
 
 
 def _pace(raw: Any, default: Pace, where: str) -> Pace:
@@ -153,6 +179,8 @@ def parse(raw: Any, path: Optional[Path] = None) -> Config:
         body = body or {}
         if not isinstance(body, dict):
             raise ConfigError(f"{where}: expected a mapping")
+        # Omitted: one profile of the cost center's name. An explicit empty
+        # list is a cost center nothing bills to, kept for its note.
         sources = body.get("sources", [name])
         if isinstance(sources, str):
             sources = [sources]
@@ -168,6 +196,9 @@ def parse(raw: Any, path: Optional[Path] = None) -> Config:
             sources=tuple(sources),
             monthly_usd=_number(body.get("monthly_usd"), f"{where}.monthly_usd"),
             pace=_pace(body.get("pace"), default_pace, f"{where}.pace"),
+            note=_text(body.get("note"), f"{where}.note"),
+            kind=_text(body.get("kind"), f"{where}.kind"),
+            coding_agents=_bool(body.get("coding_agents", False), f"{where}.coding_agents"),
         )
 
     account = raw.get("account") or {}
@@ -213,7 +244,13 @@ def parse(raw: Any, path: Optional[Path] = None) -> Config:
         if not isinstance(sql, dict) or not (sql.get("url") or sql.get("url_env")):
             raise ConfigError("state.sql: expected a mapping with url or url_env")
 
+    edit = raw.get("edit") or {}
+    if not isinstance(edit, dict):
+        raise ConfigError("edit: expected a mapping")
+
     return Config(
+        edit_enabled=_bool(edit.get("enabled", True), "edit.enabled"),
+        edit_note=_text(edit.get("note"), "edit.note"),
         enforce=Enforce(admission=enforce_raw.get("admission", False),
                         backstop=enforce_raw.get("backstop", False)),
         urgent=Urgent(created_by=_strings("created_by"), answered_by=_strings("answered_by"),
@@ -223,6 +260,7 @@ def parse(raw: Any, path: Optional[Path] = None) -> Config:
         timezone=tz,
         target_usd=_number(account.get("target_usd"), "account.target_usd"),
         hard_usd=_number(account.get("hard_usd"), "account.hard_usd"),
+        account_note=_text(account.get("note"), "account.note"),
         projection_days=projection_days,
         wrap_up=wrap_up,
         ledger=dict(ledger),
