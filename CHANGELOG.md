@@ -3,6 +3,24 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
+## Unreleased
+
+### Editing budgets on the Budgets page
+- A **Settings** card edits `budgets.yaml`: per cost center the budget, pace,
+  headroom and `coding_agents`; for the install the account target, wrap-up
+  threshold, enforcement switches and urgent-card rules.
+- Each save needs a reason, is refused on a stale version, asks before loosening
+  a limit, is validated by the evaluator's parser and written atomically.
+- `changes.jsonl` beside the state logs every changed field; the tab shows the
+  recent changes.
+- Editing answers only when the dashboard requires a login.
+  `edit: {enabled: false}` turns it off for a generated file.
+
+### Config
+- Per cost center: `note`, `kind` and `coding_agents` (default false).
+  `account.note`.
+- `sources: []` is a cost center nothing bills to.
+
 ## 0.1.0 — 2026-11-26
 
 The first release. Everything below is new.

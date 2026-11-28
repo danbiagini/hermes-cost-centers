@@ -11,8 +11,17 @@
   const C = SDK.components;
   const BASE = "/api/plugins/hermes-cost-centers";
 
-  function api(path) {
-    return SDK.fetchJSON(BASE + path);
+  function api(path, init) {
+    return SDK.fetchJSON(BASE + path, init);
+  }
+
+  // fetchJSON throws Error("<status>: <body>"). Split it back up.
+  function failure(e) {
+    const m = /^(\d{3}): ?([\s\S]*)$/.exec(String(e && e.message || e));
+    if (!m) return { status: 0, detail: String(e) };
+    let detail = m[2];
+    try { detail = JSON.parse(m[2]).detail; } catch (_) { /* plain text */ }
+    return { status: Number(m[1]), detail: detail };
   }
 
   function money(x) {
@@ -171,6 +180,202 @@
     );
   }
 
+  // ---- Settings: edit budgets.yaml --------------------------------------------
+  // The page sends only what changed, with the version it loaded and a reason.
+  // The backend refuses a stale version (409), asks before anything that loosens
+  // a limit (428), and validates with the evaluator's own parser (400).
+
+  function numOrNull(text) {
+    const t = String(text).trim();
+    if (t === "") return null;
+    const n = Number(t);
+    return isFinite(n) ? n : NaN;
+  }
+
+  function listText(xs) { return (xs || []).join(", "); }
+  function textList(t) { return String(t).split(",").map(function (x) { return x.trim(); }).filter(Boolean); }
+
+  function draftFrom(cfg) {
+    const centers = {};
+    Object.entries(cfg.cost_centers).forEach(function (kv) {
+      const c = kv[1];
+      centers[kv[0]] = {
+        monthly_usd: c.monthly_usd === null ? "" : String(c.monthly_usd),
+        pace_on: c.pace.on, headroom_days: String(c.pace.headroom_days),
+        coding_agents: c.coding_agents,
+      };
+    });
+    return {
+      target_usd: cfg.account.target_usd === null ? "" : String(cfg.account.target_usd),
+      wrap_up: String(Math.round(cfg.thresholds.wrap_up * 100)),
+      admission: cfg.enforce.admission, backstop: cfg.enforce.backstop,
+      created_by: listText(cfg.urgent.created_by), answered_by: listText(cfg.urgent.answered_by),
+      title_markers: listText(cfg.urgent.title_markers),
+      centers: centers,
+    };
+  }
+
+  // Only fields that differ from what was loaded. Returns [changes, error].
+  function diff(cfg, d) {
+    const ch = {};
+    function put(sec, key, value) { (ch[sec] = ch[sec] || {})[key] = value; }
+    const target = numOrNull(d.target_usd);
+    if (Number.isNaN(target)) return [null, "Account target must be a number or blank"];
+    if (target !== cfg.account.target_usd) put("account", "target_usd", target);
+    const wrap = Number(d.wrap_up) / 100;
+    if (!(wrap > 0 && wrap <= 1)) return [null, "Wrap-up must be between 1 and 100%"];
+    if (Math.abs(wrap - cfg.thresholds.wrap_up) > 1e-9) put("thresholds", "wrap_up", wrap);
+    ["admission", "backstop"].forEach(function (k) { if (d[k] !== cfg.enforce[k]) put("enforce", k, d[k]); });
+    ["created_by", "answered_by", "title_markers"].forEach(function (k) {
+      const v = textList(d[k]);
+      if (v.join("\n") !== (cfg.urgent[k] || []).join("\n")) put("urgent", k, v);
+    });
+    for (const name of Object.keys(d.centers)) {
+      const c = d.centers[name], o = cfg.cost_centers[name], f = {};
+      const usd = numOrNull(c.monthly_usd);
+      if (Number.isNaN(usd)) return [null, name + ": budget must be a number or blank"];
+      if (usd !== o.monthly_usd) f.monthly_usd = usd;
+      const head = Number(c.headroom_days);
+      if (!(head >= 0)) return [null, name + ": headroom must be 0 or more days"];
+      if (c.pace_on !== o.pace.on || head !== o.pace.headroom_days) f.pace = { on: c.pace_on, headroom_days: head };
+      if (c.coding_agents !== o.coding_agents) f.coding_agents = c.coding_agents;
+      if (Object.keys(f).length) (ch.cost_centers = ch.cost_centers || {})[name] = f;
+    }
+    return [ch, null];
+  }
+
+  function Field({ label, children, hint }) {
+    return h("label", { className: "hcc-field" },
+      h("span", { className: "hcc-field-label" }, label), children,
+      hint && h("span", { className: "hcc-muted" }, hint));
+  }
+
+  function TextIn({ value, onChange, width, disabled, placeholder }) {
+    return h("input", { className: "hcc-input", style: width ? { width: width } : null, value: value, disabled: disabled,
+      placeholder: placeholder, onChange: function (e) { onChange(e.target.value); } });
+  }
+
+  function Check({ checked, onChange, disabled }) {
+    return h("input", { type: "checkbox", checked: !!checked, disabled: disabled, onChange: function (e) { onChange(e.target.checked); } });
+  }
+
+  function Settings({ onSaved }) {
+    const [cfg, setCfg] = useState(null);
+    const [draft, setDraft] = useState(null);
+    const [reason, setReason] = useState("");
+    const [msg, setMsg] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [open, setOpen] = useState(false);
+
+    const load = useCallback(function () {
+      return api("/config").then(function (c) { setCfg(c); setDraft(draftFrom(c)); })
+        .catch(function (e) { setMsg({ error: true, text: "Couldn't load the config: " + failure(e).detail }); });
+    }, []);
+    useEffect(function () { load(); }, [load]);
+
+    if (!cfg || !draft) return msg ? h("div", { className: "hcc-error" }, msg.text) : null;
+    const ro = !cfg.can_edit;
+    function set(k, v) { setDraft(Object.assign({}, draft, { [k]: v })); }
+    function setC(name, k, v) {
+      const centers = Object.assign({}, draft.centers);
+      centers[name] = Object.assign({}, centers[name], { [k]: v });
+      setDraft(Object.assign({}, draft, { centers: centers }));
+    }
+    const [changes, invalid] = diff(cfg, draft);
+    const dirty = changes && Object.keys(changes).length > 0;
+
+    function send(confirm) {
+      setBusy(true); setMsg(null);
+      return api("/config", { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: cfg.version, changes: changes, reason: reason, confirm: confirm }) })
+        .then(function (r) {
+          setReason("");
+          setMsg({ text: "Saved " + r.changes.length + " change" + (r.changes.length === 1 ? "" : "s") + "." });
+          return load().then(onSaved);
+        })
+        .catch(function (e) {
+          const f = failure(e);
+          if (f.status === 428 && f.detail && f.detail.confirm) {
+            if (window.confirm("This loosens a limit:\n\n" + f.detail.confirm.join("\n") + "\n\nSave anyway?")) return send(true);
+            setMsg({ text: "Not saved." });
+          } else if (f.status === 409) {
+            setMsg({ error: true, text: "The config changed since this page loaded it. Reloaded: check the values and save again." });
+            return load();
+          } else {
+            setMsg({ error: true, text: "Not saved: " + (typeof f.detail === "string" ? f.detail : JSON.stringify(f.detail)) });
+          }
+        })
+        .finally(function () { setBusy(false); });
+    }
+
+    const names = Object.keys(cfg.cost_centers).sort();
+    return h(C.Card, null,
+      h(C.CardHeader, null,
+        h("div", { className: "hcc-settings-head" },
+          h(C.CardTitle, null, "Settings"),
+          h("button", { className: "hcc-link", onClick: function () { setOpen(!open); } }, open ? "Hide" : (ro ? "Show" : "Edit")))),
+      open && h(C.CardContent, null,
+        ro && h("div", { className: "hcc-banner hcc-banner-info" }, "Read-only: " + cfg.why_not),
+        h("div", { className: "hcc-grid" },
+          h(Field, { label: "Account target ($/month)", hint: "shown, never enforced" },
+            h(TextIn, { value: draft.target_usd, width: "7rem", disabled: ro, placeholder: "none", onChange: function (v) { set("target_usd", v); } })),
+          h(Field, { label: "Wrap up at (% of budget)" },
+            h(TextIn, { value: draft.wrap_up, width: "4rem", disabled: ro, onChange: function (v) { set("wrap_up", v); } })),
+          h(Field, { label: "Admission enforced", hint: "off: records what it would hold" },
+            h(Check, { checked: draft.admission, disabled: ro, onChange: function (v) { set("admission", v); } })),
+          h(Field, { label: "Backstop enforced", hint: "off: records what it would refuse" },
+            h(Check, { checked: draft.backstop, disabled: ro, onChange: function (v) { set("backstop", v); } }))),
+        h("div", { className: "hcc-grid" },
+          h(Field, { label: "Urgent: cards created by", hint: "comma-separated patterns" },
+            h(TextIn, { value: draft.created_by, width: "16rem", disabled: ro, onChange: function (v) { set("created_by", v); } })),
+          h(Field, { label: "Urgent: answered by" },
+            h(TextIn, { value: draft.answered_by, width: "16rem", disabled: ro, onChange: function (v) { set("answered_by", v); } })),
+          h(Field, { label: "Urgent: title markers" },
+            h(TextIn, { value: draft.title_markers, width: "16rem", disabled: ro, onChange: function (v) { set("title_markers", v); } }))),
+        h("table", { className: "hcc-table" },
+          h("thead", null, h("tr", null, ["Cost center", "Budget ($/month)", "Pace", "Headroom (days)", "Coding agents", "Sources", "Note"].map(function (t) { return h("th", { key: t }, t); }))),
+          h("tbody", null, names.map(function (name) {
+            const c = cfg.cost_centers[name], d = draft.centers[name];
+            return h("tr", { key: name },
+              h("td", null, name, c.kind && h("span", { className: "hcc-muted" }, " " + c.kind)),
+              h("td", null, h(TextIn, { value: d.monthly_usd, width: "6rem", disabled: ro, placeholder: "none", onChange: function (v) { setC(name, "monthly_usd", v); } })),
+              h("td", null, h(Check, { checked: d.pace_on, disabled: ro, onChange: function (v) { setC(name, "pace_on", v); } })),
+              h("td", null, h(TextIn, { value: d.headroom_days, width: "4rem", disabled: ro || !d.pace_on, onChange: function (v) { setC(name, "headroom_days", v); } })),
+              h("td", null, h(Check, { checked: d.coding_agents, disabled: ro, onChange: function (v) { setC(name, "coding_agents", v); } })),
+              h("td", { className: "hcc-mono" }, c.sources.length ? c.sources.join(" ") : h("span", { className: "hcc-muted" }, "nothing bills here")),
+              h("td", { className: "hcc-note", title: c.note || "" }, c.note || ""));
+          }))),
+        !ro && h("div", { className: "hcc-save" },
+          h(Field, { label: "Reason", hint: "added to the note of each cost center you change, and to the change log" },
+            h(TextIn, { value: reason, width: "28rem", onChange: setReason, placeholder: "why this change" })),
+          h(C.Button, { disabled: busy || !dirty || !!invalid || !reason.trim(), onClick: function () { send(false); } }, busy ? "Saving…" : "Save"),
+          dirty && h("button", { className: "hcc-link", disabled: busy, onClick: function () { setDraft(draftFrom(cfg)); setMsg(null); } }, "Discard")),
+        invalid && h("div", { className: "hcc-error" }, invalid),
+        msg && h("div", { className: msg.error ? "hcc-error" : "hcc-muted" }, msg.text),
+        h("div", { className: "hcc-muted" },
+          "Plumbing, changed in the file: ledger " + cfg.plumbing.ledger + " · state " + cfg.plumbing.state +
+          " · every " + cfg.plumbing.interval_seconds + "s · " + cfg.plumbing.timezone)));
+  }
+
+  function Changes({ tick }) {
+    const [rows, setRows] = useState(null);
+    useEffect(function () {
+      api("/changes?limit=20").then(function (r) { setRows(r.changes); }).catch(function () { setRows([]); });
+    }, [tick]);
+    if (!rows || !rows.length) return null;
+    function show(v) { return v === null || v === undefined ? "none" : Array.isArray(v) ? v.join(", ") || "none" : String(v); }
+    return h(C.Card, null,
+      h(C.CardHeader, null, h(C.CardTitle, null, "Recent changes")),
+      h(C.CardContent, null,
+        h("table", { className: "hcc-table" },
+          h("thead", null, h("tr", null, ["When", "Who", "Field", "From", "To", "Reason"].map(function (t) { return h("th", { key: t }, t); }))),
+          h("tbody", null, rows.map(function (r, i) {
+            return h("tr", { key: i },
+              h("td", null, when(r.ts)), h("td", null, r.who), h("td", { className: "hcc-mono" }, r.field),
+              h("td", null, show(r.old)), h("td", null, show(r.new)), h("td", null, r.reason));
+          })))));
+  }
+
   function useBudgetState() {
     const [data, setData] = useState(null);
     const [err, setErr] = useState(null);
@@ -187,6 +392,7 @@
 
   function BudgetsPage() {
     const [data, err] = useBudgetState();
+    const [tick, setTick] = useState(0);
     if (err) return h("div", { className: "hcc-page" }, h("div", { className: "hcc-banner" }, "Budgets unavailable: " + err));
     if (!data) return h("div", { className: "hcc-page hcc-muted" }, "Loading…");
     if (!data.available) return h("div", { className: "hcc-page" }, h("div", { className: "hcc-banner" }, data.detail + " (" + data.state_path + ")"));
@@ -194,7 +400,9 @@
       data.stale && h("div", { className: "hcc-banner" }, "The budget evaluator hasn't run for " + staleFor(data.age_seconds) + ". These figures are out of date."),
       h(Account, { data: data }),
       h(Centers, { state: data.state }),
-      h(Unattributed, { state: data.state })
+      h(Unattributed, { state: data.state }),
+      h(Settings, { onSaved: function () { setTick(tick + 1); } }),
+      h(Changes, { tick: tick })
     );
   }
 
