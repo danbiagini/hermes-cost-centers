@@ -3,7 +3,7 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
-## Unreleased
+## 0.2.0 — 2026-11-28
 
 ### Editing budgets on the Budgets page
 - A **Settings** card edits `budgets.yaml`: per cost center the budget, pace,
