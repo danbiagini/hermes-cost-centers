@@ -61,7 +61,7 @@ def test_lowering_a_budget_saves_logs_and_notes(cfg_path):
     out = _save(cfg_path, {"cost_centers": {"alpha": {"monthly_usd": 30}}}, reason="quiet month")
     cfg = config.load(cfg_path)
     assert cfg.cost_centers["alpha"].monthly_usd == 30
-    assert cfg.cost_centers["alpha"].note == "2031-03-14, Op: quiet month Set at hire."
+    assert cfg.cost_centers["alpha"].note == "2031-03-14, Op: quiet month; Set at hire."
     assert out["version"] == _version(cfg_path)
     [entry] = editing.read_changes(cfg)
     assert entry == {"ts": NOW.isoformat(), "who": "Op", "field": "cost_centers.alpha.monthly_usd",
@@ -133,6 +133,11 @@ def test_pace_edit_keeps_the_other_half_and_survives_yaml_on(cfg_path):
     assert raw["cost_centers"]["alpha"]["pace"] == {"on": False, "headroom_days": 5.0}
     pace = config.load(cfg_path).cost_centers["alpha"].pace
     assert pace.on is False and pace.headroom_days == 5
+
+
+def test_a_reason_with_its_own_stop_is_not_given_a_second(cfg_path):
+    _save(cfg_path, {"cost_centers": {"alpha": {"monthly_usd": 30}}}, reason="Quiet month.")
+    assert config.load(cfg_path).cost_centers["alpha"].note == "2031-03-14, Op: Quiet month. Set at hire."
 
 
 def test_account_change_notes_the_account(cfg_path):

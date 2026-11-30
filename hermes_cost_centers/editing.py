@@ -204,7 +204,12 @@ def _loosens(field: str, old: Any, new: Any) -> Optional[str]:
 
 def _prepend_note(existing: Optional[str], stamp: str, reason: str) -> str:
     line = f"{stamp}: {reason}"
-    return f"{line} {existing}" if existing else line
+    if not existing:
+        return line
+    # A reason usually has no full stop, and a bare space runs it into the old
+    # note ("...reduce it Set at hire."). Keep a reason's own punctuation.
+    sep = " " if line[-1] in ".;!?" else "; "
+    return f"{line}{sep}{existing}"
 
 
 def _write_atomic(path: Path, data: bytes, like: os.stat_result) -> None:
