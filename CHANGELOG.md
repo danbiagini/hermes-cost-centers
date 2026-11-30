@@ -3,6 +3,13 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
+## 0.2.2 — 2026-11-30
+
+### Fixed
+- **A save's reason ran into the existing note** with only a space between them
+  ("…reduce it Set at hire."). It is now separated by "; ", unless the reason
+  already ends in its own punctuation.
+
 ## 0.2.1 — 2026-11-30
 
 ### Fixed
