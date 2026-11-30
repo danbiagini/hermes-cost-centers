@@ -3,6 +3,17 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
+## 0.2.1 — 2026-11-30
+
+### Fixed
+- **A save that loosens a limit failed with "unexpected error (428)"** instead
+  of asking to confirm. The dashboard's `fetchJSON` throws an `ApiError` with
+  `status` and the raw `body`, and replaces the message with a generic sentence
+  when the body's `detail` is not a string. The page parsed only the message, so
+  it never saw the 428's list of reasons. It now reads `status` and `body`
+  (and still accepts the older `"<status>: <body>"` message). Saves that only
+  tighten a limit were not affected.
+
 ## 0.2.0 — 2026-11-28
 
 ### Editing budgets on the Budgets page

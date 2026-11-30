@@ -16,12 +16,21 @@
   }
 
   // fetchJSON throws Error("<status>: <body>"). Split it back up.
+  // The dashboard's fetchJSON throws an ApiError carrying `status` and the raw
+  // `body`; its message is a generic sentence when the body's `detail` is not a
+  // string (our 428 sends {"confirm": [...]}). Older SDKs threw "<status>: <body>".
   function failure(e) {
-    const m = /^(\d{3}): ?([\s\S]*)$/.exec(String(e && e.message || e));
-    if (!m) return { status: 0, detail: String(e) };
-    let detail = m[2];
-    try { detail = JSON.parse(m[2]).detail; } catch (_) { /* plain text */ }
-    return { status: Number(m[1]), detail: detail };
+    let status = 0, body = null;
+    if (e && typeof e.status === "number" && e.status > 0) {
+      status = e.status; body = typeof e.body === "string" ? e.body : null;
+    } else {
+      const m = /^(\d{3}): ?([\s\S]*)$/.exec(String(e && e.message || e));
+      if (m) { status = Number(m[1]); body = m[2]; }
+    }
+    if (!status) return { status: 0, detail: String(e && e.message || e) };
+    let detail = body || String(e && e.message || "");
+    try { const j = JSON.parse(body); if (j && j.detail !== undefined) detail = j.detail; } catch (_) { /* plain text */ }
+    return { status: status, detail: detail };
   }
 
   function money(x) {
