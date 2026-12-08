@@ -133,7 +133,14 @@ profile** (not the root profile). It adds:
 
 - **`budget_status`**, a tool: the cost center's spend, budget and what's left,
   what's available now under the pace line, and what this run has spent so far,
-  with subagents and compression continuations rolled in.
+  with subagents and compression continuations rolled in. Called with a `role`
+  (`plan`, `review` or `implement`), it also suggests a **cap for one
+  coding-agent run** (`coding_agent_run`, with a ready `--max-budget-usd` flag
+  for Claude Code): the smallest of the role's ceiling ($10, $5, $10), 10% of
+  what's left this month, and what's available under the pace line. Under $1,
+  or when the budget is spent or ahead of pace, the cap is 0: don't start one.
+  Tools on a subscription still price their runs at API list rates, so the cap
+  bounds a run's size there too.
 - **A one-line note** at the start of each run, for example
   `[budget] research: $20.00 of $50.00 spent this month, $30.00 left. $15.00
   available now under the pace line.` At `wrap_up` it asks the agent to

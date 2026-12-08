@@ -47,6 +47,17 @@ TOOLSET = "cost_centers"
 GUIDANCE = ("Guidance only: budgets are enforced outside the agent. A spent budget pauses "
             "new runs, and model calls are refused with HTTP 402 'budget exhausted'.")
 
+# The cap for one coding-agent run the agent starts (Claude Code's
+# ``--max-budget-usd``). The smallest of: the role's ceiling, a share of what
+# the cost center has left this month, and what's available now under the pace
+# line. Below the floor it is 0: a run that small isn't worth starting, and the
+# agent should say so instead. A tool on a subscription still prices its run at
+# API list rates, so the same cap bounds the run's size there too.
+RUN_CAP_CEILINGS = {"plan": 10.0, "review": 5.0, "implement": 10.0}
+RUN_CAP_DEFAULT_CEILING = 5.0
+RUN_CAP_SHARE = 0.10
+RUN_CAP_FLOOR = 1.0
+
 
 # --- reading ------------------------------------------------------------------
 
@@ -222,6 +233,42 @@ def status(session_id: str = "", now: Optional[datetime] = None,
     return out
 
 
+def run_cap(s: dict, role: Optional[str] = None) -> dict:
+    """The suggested cap for one coding-agent run, from a ``status()`` answer."""
+    role = (role or "").strip().lower() or None
+    ceiling = RUN_CAP_CEILINGS.get(role, RUN_CAP_DEFAULT_CEILING) if role else RUN_CAP_DEFAULT_CEILING
+    out = {"role": role if role in RUN_CAP_CEILINGS else "default", "ceiling_usd": ceiling}
+    if role and role not in RUN_CAP_CEILINGS:
+        out["role_note"] = f"unknown role {role!r}; known roles: {', '.join(RUN_CAP_CEILINGS)}"
+
+    def answer(cap: float, why: str) -> dict:
+        cap = int(cap * 100) / 100  # round down to the cent
+        if 0 < cap < RUN_CAP_FLOOR:
+            why += f"; under the ${RUN_CAP_FLOOR:.2f} floor, so no run"
+            cap = 0.0
+        out.update(cap_usd=cap, why=why,
+                   flag=f"--max-budget-usd {cap:.2f}" if cap > 0 else None)
+        return out
+
+    if not s.get("available"):
+        return answer(ceiling, "the budget is unknown here, so the role's ceiling")
+    if s.get("state") == "exhausted":
+        return answer(0.0, "the budget is spent")
+    pace = s.get("pace") or {}
+    if pace.get("ahead_of_pace"):
+        return answer(0.0, "the cost center is ahead of its pace line")
+    if s.get("budget_usd") is None:
+        return answer(ceiling, "no budget is set, so the role's ceiling")
+    limits = [(ceiling, "the role's ceiling")]
+    if s.get("remaining_usd") is not None:
+        limits.append((RUN_CAP_SHARE * s["remaining_usd"],
+                       f"{RUN_CAP_SHARE:.0%} of the ${s['remaining_usd']:.2f} left this month"))
+    if pace.get("available_now_usd") is not None:
+        limits.append((pace["available_now_usd"], "what's available now under the pace line"))
+    cap, why = min(limits, key=lambda x: x[0])
+    return answer(cap, why)
+
+
 def _money(x: Optional[float]) -> str:
     return "unset" if x is None else f"${x:,.2f}"
 
@@ -292,6 +339,7 @@ def _budget_status_tool(args: dict, **kwargs) -> str:
         s = status(kwargs.get("session_id") or "")
         if s.get("available") and kwargs.get("session_id"):
             _remember(kwargs["session_id"], _signature(s))
+        s["coding_agent_run"] = run_cap(s, (args or {}).get("role"))
         return json.dumps(s)
     except Exception as exc:  # pragma: no cover - defensive
         return json.dumps({"available": False, "detail": f"budget status failed: {exc}", "note": GUIDANCE})
@@ -355,8 +403,13 @@ SCHEMA = {
     "description": (
         "Your cost center's budget for this month: spent, left, what's available now under the pace "
         "line, and what this run has spent so far (subagents included). Check it before starting a "
-        "large or open-ended piece of work, and size the work to what's available. " + GUIDANCE),
-    "parameters": {"type": "object", "properties": {}, "required": []},
+        "large or open-ended piece of work, and size the work to what's available. Before starting a "
+        "coding agent (e.g. `claude -p`), pass its role and use `coding_agent_run.flag` on the command "
+        "line; a cap of 0 means don't start one. " + GUIDANCE),
+    "parameters": {"type": "object", "properties": {
+        "role": {"type": "string", "enum": sorted(RUN_CAP_CEILINGS),
+                 "description": "The coding-agent run you're about to start, for its per-run cap."}},
+        "required": []},
 }
 
 

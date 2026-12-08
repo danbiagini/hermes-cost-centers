@@ -252,6 +252,54 @@ def test_tool_returns_json_with_this_run(live):
     assert out["pace"]["available_now_usd"] == 15.0
 
 
+# --- the per-run cap for a coding agent ----------------------------------------------
+
+def _cap(role=None, **kw):
+    s = agent.status(now=NOW, state=make_state(**kw), src="researcher", db=Path("/nonexistent"))
+    return agent.run_cap(s, role)
+
+
+def test_run_cap_is_the_role_ceiling_when_the_budget_has_room():
+    # $30 left (10% = $3), $15 available now: review's $5 ceiling would lose to $3.
+    assert _cap("review", spend=20.0, budget=500.0, allowance=400.0)["cap_usd"] == 5.0
+    assert _cap("implement", spend=20.0, budget=500.0, allowance=400.0)["cap_usd"] == 10.0
+
+
+def test_run_cap_is_a_tenth_of_what_is_left_when_that_is_smaller():
+    c = _cap("plan", spend=20.0, budget=50.0, allowance=35.0)
+    assert c["cap_usd"] == 3.0 and c["flag"] == "--max-budget-usd 3.00" and "left this month" in c["why"]
+
+
+def test_run_cap_follows_the_pace_line_when_it_is_tightest():
+    c = _cap("plan", spend=20.0, budget=500.0, allowance=22.5)
+    assert c["cap_usd"] == 2.5 and "pace line" in c["why"]
+
+
+def test_run_cap_under_the_floor_means_no_run():
+    c = _cap("review", spend=45.0, budget=50.0, allowance=48.0)  # 10% of $5 left = $0.50
+    assert c["cap_usd"] == 0 and c["flag"] is None and "floor" in c["why"]
+
+
+def test_no_run_when_spent_or_ahead_of_pace():
+    assert _cap("review", state="exhausted", spend=50.0)["cap_usd"] == 0
+    # The evaluator's flag decides, even where the allowance alone would leave room.
+    assert _cap("review", spend=20.0, budget=500.0, allowance=400.0, ahead=True)["cap_usd"] == 0
+
+
+def test_an_unknown_budget_or_role_still_gets_a_bounded_cap():
+    assert _cap("review", budget=None)["cap_usd"] == 5.0
+    stale = agent.status(now=NOW, state=make_state(generated=NOW - timedelta(hours=1)), src="researcher")
+    assert not stale["available"] and agent.run_cap(stale, "plan")["cap_usd"] == 10.0
+    c = _cap("deploy", spend=0.0, budget=1000.0, allowance=1000.0)
+    assert c["role"] == "default" and c["cap_usd"] == agent.RUN_CAP_DEFAULT_CEILING and "unknown role" in c["role_note"]
+
+
+def test_tool_answer_carries_the_cap_for_the_role_asked(live):
+    out = json.loads(agent._budget_status_tool({"role": "plan"}, session_id=""))
+    assert out["coding_agent_run"]["role"] == "plan" and out["coding_agent_run"]["cap_usd"] == 3.0
+    assert "role" in agent.SCHEMA["parameters"]["properties"]
+
+
 def test_register_adds_the_tool_and_both_hooks():
     calls = []
 

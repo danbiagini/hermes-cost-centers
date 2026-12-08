@@ -3,6 +3,17 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
+## 0.3.0 — 2026-12-08
+
+### Added
+- **`budget_status` suggests a cap for one coding-agent run.** Pass `role`
+  (`plan`, `review` or `implement`) and the answer carries `coding_agent_run`:
+  the cap, why it is that number, and a `--max-budget-usd` flag ready for
+  Claude Code. The cap is the smallest of the role's ceiling, 10% of what's
+  left this month, and what's available under the pace line; under $1, or when
+  the cost center is spent or ahead of pace, it is 0. Guidance, like the rest
+  of the plugin: the backstop still enforces.
+
 ## 0.2.2 — 2026-11-30
 
 ### Fixed
