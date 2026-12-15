@@ -108,6 +108,14 @@ class TestAttribution:
     def state(self, readings, runs, c=None, now=NOW):
         return subs.plan_state(c or cfg(), "team-claude", readings, runs, now)
 
+    def test_a_newer_reading_without_reset_or_login_keeps_the_last_known_ones(self):
+        # A reading taken around a run often carries only the percent.
+        bare = Reading("team-claude", "seven_day", 12.0, None, at(5), None)
+        st = self.state([weekly(1, 10.0, login_ok=False), bare], [run(4, 5, "alpha")])
+        assert st["windows"]["seven_day"] == {"used_pct": 12.0, "resets_at": WEEK_END.isoformat()}
+        assert st["login_ok"] is False
+        assert st["read_at"] == at(5).isoformat()
+
     def test_rise_during_runs_is_attributed_by_weight(self):
         readings = [weekly(0, 0), weekly(10, 30)]
         p = self.state(readings, [run(1, 2, "alpha", weight=3), run(3, 4, "beta", weight=1)])

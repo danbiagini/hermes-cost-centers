@@ -176,13 +176,19 @@ def plan_state(cfg: Config, plan_name: str, readings: list[Reading], runs: list[
     for w in WINDOWS:
         last = next((r for r in reversed(mine) if r.window == w), None)
         if last:
-            windows[w] = {"used_pct": _round(last.used_pct), "resets_at": _iso(last.resets_at)}
+            # A reading taken around a run may not carry the reset time; use the
+            # newest one that does, if that reset is still ahead of the reading.
+            resets = next((r.resets_at for r in reversed(mine)
+                           if r.window == w and r.resets_at and r.resets_at > last.read_at), None)
+            windows[w] = {"used_pct": _round(last.used_pct), "resets_at": _iso(resets)}
+    # Likewise the login's health: the newest reading that reports it.
+    login = next((r.login_ok for r in reversed(mine) if r.login_ok is not None), None)
 
     out: dict[str, Any] = {
         "label": plan.label,
         "read_at": _iso(latest.read_at) if latest else None,
         "age_seconds": (now - latest.read_at).total_seconds() if latest else None,
-        "login_ok": latest.login_ok if latest else None,
+        "login_ok": login,
         "windows": windows,
         "week": None,
         "attributed_pct": 0.0,
