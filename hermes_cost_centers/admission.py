@@ -6,6 +6,11 @@
   The evaluator releases it when the line is back on pace. Urgent cards skip this.
 - Otherwise, or whenever the state is missing or stale: **allow**. Admission fails
   open; the backstop at the model endpoint is the boundary.
+
+A worker on a subscription plan is not a dollar source. Its card is charged to
+the cost center its board is named for, and is **held** (`scheduled`, no alert)
+when that cost center has used its quota share of the plan's week. No dollar
+check applies to it.
 """
 
 from __future__ import annotations
@@ -18,8 +23,9 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import state as state_mod
+from . import subscriptions as subs_mod
 from .config import Config
-from .kanban import BLOCK_MARKER, PACE_MARKER, Board
+from .kanban import BLOCK_MARKER, PACE_MARKER, QUOTA_MARKER, Board
 
 ALLOW, HOLD, BLOCK = "allow", "hold", "block"
 
@@ -66,10 +72,38 @@ def urgent_reason(cfg: Config, card: dict) -> Optional[str]:
     return None
 
 
+def _pct(x: float) -> str:
+    return f"{round(x, 1):g}%"
+
+
+def decide_quota(cfg: Config, state: dict, profile: str, board_name: Optional[str],
+                 now: Optional[datetime] = None) -> Optional[Decision]:
+    """The decision for a subscription plan's worker, or None if the profile
+    is on no plan."""
+    if now is None:
+        from .evaluator import utcnow
+
+        now = utcnow()
+    q = subs_mod.quota(cfg, state, profile, board_name, now)
+    if q is None:
+        return None
+    plan = q["plan"]
+    center = board_name if board_name in cfg.cost_centers else None
+    if not q["spent"]:
+        return Decision(ALLOW, f"{profile} runs on {plan.label}: within its quota share", center)
+    return Decision(HOLD, (
+        f"{QUOTA_MARKER} {center} has used {_pct(q['used_pct'])} of {plan.label}'s week "
+        f"(share {_pct(q['share_pct'])}); eligible again {q['week_end']}"), center)
+
+
 def decide(cfg: Config, state: Optional[dict], profile: str,
-           card_loader: Callable[[], dict], now: Optional[datetime] = None) -> Decision:
+           card_loader: Callable[[], dict], now: Optional[datetime] = None,
+           board_name: Optional[str] = None) -> Decision:
     if state is None or state_mod.is_stale(state, now):
         return Decision(ALLOW, "no fresh budget state: failing open")
+    q = decide_quota(cfg, state, profile, board_name, now)
+    if q is not None:
+        return q
     center = cfg.center_for(profile)
     if center is None:
         return Decision(ALLOW, f"{profile} is in no cost center")
@@ -108,7 +142,7 @@ def admit(cfg: Config, profile: str, board_name: str, task_id: str,
     """Decide and, if enforcing, act. Returns (may_start, decision, acted)."""
     board = board or Board(cfg.kanban)
     state = state_mod.read(cfg.state_path)
-    d = decide(cfg, state, profile, lambda: board.show(board_name, task_id), now)
+    d = decide(cfg, state, profile, lambda: board.show(board_name, task_id), now, board_name=board_name)
     acted = False
     if d.action != ALLOW and cfg.enforce.admission:
         if d.action == BLOCK:

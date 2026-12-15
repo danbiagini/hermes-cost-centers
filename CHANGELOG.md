@@ -3,6 +3,32 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
+## 0.4.0 — 2026-12-15
+
+### Added
+- **Subscription plans and quota shares.** An optional `subscriptions:` section
+  names a database of plan readings (percent used of the five-hour and weekly
+  windows) and plan runs, and the plans with their worker profiles. The
+  evaluator adds `subscriptions.<plan>` to the state: both windows, the
+  reading's age and login health, the week, and the week's usage split between
+  cost centers by run weight, with the part used while no run was active shown
+  as unattributed. A source that can't be read is recorded as
+  `subscriptions_error`; the dollar state is evaluated as usual.
+- **`quota_share`** per cost center: a percent of a plan's week. Admission holds
+  a plan worker's card (`scheduled`, `[cost-centers:quota] …`, no alert) when the
+  cost center its board is named for has used its share, and the resume pass
+  releases it when it hasn't any more (the week rolled over, the share was
+  raised or removed). Plan workers are not dollar sources: no dollar check
+  applies to them. Dry-run and fail-open as before.
+- **A Plans panel** on the Budgets page, quota share inputs in Settings (raising
+  or removing a share asks to confirm), and plan lines in `status`.
+
+### Changed
+- A plan named twice under `subscriptions.plans` is refused when the file loads
+  (YAML would otherwise keep only the last one).
+- The dashboard manifest's version and the package's `__version__`, both left
+  at 0.2.2 in the last release, now match the package.
+
 ## 0.3.0 — 2026-12-08
 
 ### Added

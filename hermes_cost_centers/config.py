@@ -6,7 +6,7 @@ import os
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -64,10 +64,39 @@ class CostCenter:
     kind: Optional[str] = None
     # Whether this cost center may start coding agents. Off unless switched on.
     coding_agents: bool = False
+    # Plan name -> percent of that plan's weekly window this cost center may use
+    # in a week. A plan not named here is unlimited.
+    quota_share: Mapping[str, float] = field(default_factory=dict)
 
     @property
     def budgeted(self) -> bool:
         return self.monthly_usd is not None
+
+
+@dataclass(frozen=True)
+class Plan:
+    """A subscription plan whose usage is a percentage of a window, not dollars.
+
+    ``workers`` are the profiles that run on it. They are not dollar sources:
+    admission holds them by the plan's quota shares instead of by budgets.
+    """
+
+    name: str
+    label: str
+    workers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Subscriptions:
+    # Where readings and runs come from: url or url_env, readings_query, runs_query.
+    source: Mapping[str, Any]
+    plans: Mapping[str, Plan]
+
+    def plan_for(self, profile: str) -> Optional[Plan]:
+        for plan in self.plans.values():
+            if profile in plan.workers:
+                return plan
+        return None
 
 
 @dataclass(frozen=True)
@@ -93,6 +122,11 @@ class Config:
     # somewhere else, which would overwrite the edit; `edit_note` says where.
     edit_enabled: bool = True
     edit_note: Optional[str] = None
+    # None: no subscription plans are tracked.
+    subscriptions: Optional[Subscriptions] = None
+
+    def plan_for(self, profile: str) -> Optional[Plan]:
+        return self.subscriptions.plan_for(profile) if self.subscriptions else None
 
     def center_for(self, source: str) -> Optional[str]:
         for center in self.cost_centers.values():
@@ -156,6 +190,89 @@ def _pace(raw: Any, default: Pace, where: str) -> Pace:
     return Pace(on=on, headroom_days=headroom)
 
 
+def _subscriptions(raw: Any) -> Optional[Subscriptions]:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError("subscriptions: expected a mapping")
+    source = raw.get("source")
+    if not isinstance(source, dict) or not (source.get("url") or source.get("url_env")):
+        raise ConfigError("subscriptions.source: expected a mapping with url or url_env")
+    for key in ("readings_query", "runs_query"):
+        if not isinstance(source.get(key), str) or not source[key].strip():
+            raise ConfigError(f"subscriptions.source.{key}: expected a query")
+    plans_raw = raw.get("plans")
+    if not isinstance(plans_raw, dict) or not plans_raw:
+        raise ConfigError("subscriptions.plans: at least one plan is required")
+    plans: dict[str, Plan] = {}
+    owner: dict[str, str] = {}
+    for name, body in plans_raw.items():
+        where = f"subscriptions.plans.{name}"
+        if not isinstance(name, str) or not name:
+            raise ConfigError(f"{where}: a plan's name must be text")
+        body = body or {}
+        if not isinstance(body, dict):
+            raise ConfigError(f"{where}: expected a mapping")
+        workers = body.get("workers", [])
+        if isinstance(workers, str):
+            workers = [workers]
+        if not isinstance(workers, list) or not all(isinstance(w, str) and w for w in workers):
+            raise ConfigError(f"{where}.workers: expected a list of profile names")
+        for w in workers:
+            if w in owner:
+                # A worker on two plans: which quota would its card be held by?
+                raise ConfigError(f"worker {w!r} is in both plan {owner[w]!r} and {name!r}")
+            owner[w] = name
+        label = _text(body.get("label"), f"{where}.label") or name
+        plans[name] = Plan(name=name, label=label, workers=tuple(workers))
+    return Subscriptions(source=dict(source), plans=plans)
+
+
+def _quota_share(raw: Any, subs: Optional[Subscriptions], where: str) -> dict[str, float]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: expected a mapping of plan to percent")
+    plans = subs.plans if subs else {}
+    out: dict[str, float] = {}
+    for plan, value in raw.items():
+        if plan not in plans:
+            raise ConfigError(f"{where}.{plan}: no such plan in subscriptions.plans")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 100:
+            raise ConfigError(f"{where}.{plan}: expected a percent more than 0 and at most 100")
+        out[plan] = float(value)
+    return out
+
+
+def duplicate_plans(text: str) -> list[str]:
+    """Plan names given twice under ``subscriptions.plans``. YAML keeps only the
+    last of two equal keys, so the parsed mapping can't show this."""
+    try:
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        return []  # safe_load reports the syntax error
+    for key in ("subscriptions", "plans"):
+        if not isinstance(node, yaml.MappingNode):
+            return []
+        node = next((v for k, v in node.value if getattr(k, "value", None) == key), None)
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    seen, dups = set(), []
+    for k, _ in node.value:
+        name = getattr(k, "value", None)
+        if name in seen and name not in dups:
+            dups.append(name)
+        seen.add(name)
+    return dups
+
+
+def parse_text(text: str, path: Optional[Path] = None) -> Config:
+    dups = duplicate_plans(text)
+    if dups:
+        raise ConfigError(f"subscriptions.plans: {', '.join(map(str, dups))} given more than once")
+    return parse(yaml.safe_load(text), path)
+
+
 def parse(raw: Any, path: Optional[Path] = None) -> Config:
     if not isinstance(raw, dict):
         raise ConfigError("budgets.yaml must be a mapping")
@@ -168,6 +285,8 @@ def parse(raw: Any, path: Optional[Path] = None) -> Config:
         raise ConfigError(f"timezone: {exc}") from exc
 
     default_pace = _pace(raw.get("pace_default"), Pace(), "pace_default")
+
+    subscriptions = _subscriptions(raw.get("subscriptions"))
 
     centers_raw = raw.get("cost_centers")
     if not isinstance(centers_raw, dict) or not centers_raw:
@@ -199,6 +318,7 @@ def parse(raw: Any, path: Optional[Path] = None) -> Config:
             note=_text(body.get("note"), f"{where}.note"),
             kind=_text(body.get("kind"), f"{where}.kind"),
             coding_agents=_bool(body.get("coding_agents", False), f"{where}.coding_agents"),
+            quota_share=_quota_share(body.get("quota_share"), subscriptions, f"{where}.quota_share"),
         )
 
     account = raw.get("account") or {}
@@ -268,6 +388,7 @@ def parse(raw: Any, path: Optional[Path] = None) -> Config:
         pricing=dict(raw.get("pricing") or {}),
         interval_seconds=interval,
         path=path,
+        subscriptions=subscriptions,
     )
 
 
@@ -291,6 +412,4 @@ def load(path: Optional[Path] = None, *, check_perms: bool = True) -> Config:
         raise ConfigError(f"no config at {path} (set {ENV_CONFIG} or create it)")
     if check_perms:
         check_permissions(path)
-    with path.open(encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh)
-    return parse(raw, path)
+    return parse_text(path.read_text(encoding="utf-8"), path)

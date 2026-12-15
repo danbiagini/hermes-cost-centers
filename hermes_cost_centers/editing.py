@@ -8,8 +8,8 @@ may change, the version of the file it was loaded from, and a reason. A save:
 - is validated with the same parser the evaluator uses, so a save can't leave a
   config the evaluator refuses;
 - asks for confirmation (``confirm``) when it loosens a limit: raising or
-  unsetting a budget, switching enforcement off, or letting a cost center start
-  coding agents;
+  unsetting a budget or a quota share, switching enforcement off, or letting a
+  cost center start coding agents;
 - is written atomically, keeping the file's owner and mode;
 - appends one line per changed field to a change log that is never rewritten,
   and prepends the dated reason to each touched cost center's note.
@@ -41,7 +41,8 @@ from . import config as config_mod
 CHANGES_FILE = "changes.jsonl"
 
 # The patch shape. Each leaf names the kind of value it takes.
-CENTER_FIELDS = {"monthly_usd": "money", "coding_agents": "bool", "pace": "pace"}
+CENTER_FIELDS = {"monthly_usd": "money", "coding_agents": "bool", "pace": "pace",
+                 "quota_share": "shares"}
 TOP_FIELDS = {
     "account": {"target_usd": "money"},
     "thresholds": {"wrap_up": "fraction"},
@@ -88,12 +89,18 @@ def view(cfg: config_mod.Config, version: str) -> dict:
                 "monthly_usd": c.monthly_usd,
                 "pace": {"on": c.pace.on, "headroom_days": c.pace.headroom_days},
                 "coding_agents": c.coding_agents,
+                "quota_share": dict(c.quota_share),
                 # Read-only on the page:
                 "sources": list(c.sources),
                 "kind": c.kind,
                 "note": c.note,
             }
             for name, c in cfg.cost_centers.items()
+        },
+        # Subscription plans, for the quota share inputs. Read-only on the page.
+        "plans": None if cfg.subscriptions is None else {
+            name: {"label": p.label, "workers": list(p.workers)}
+            for name, p in cfg.subscriptions.plans.items()
         },
         "plumbing": {
             "ledger": cfg.ledger.get("source"),
@@ -121,6 +128,19 @@ def _check(kind: str, value: Any, where: str) -> Any:
         if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() for x in value):
             raise EditError(f"{where}: expected a list of non-empty strings")
         return [x.strip() for x in value]
+    if kind == "shares":
+        # The whole mapping: a plan left out (or given null) has no share, so
+        # it is unlimited. config.parse checks the plans and the percents.
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise EditError(f"{where}: expected a mapping of plan to percent")
+        for plan, pct in value.items():
+            if pct is not None and (isinstance(pct, bool) or not isinstance(pct, (int, float))
+                                    or not 0 < pct <= 100):
+                raise EditError(f"{where}.{plan}: expected a percent more than 0 and at most 100, "
+                                "or null for no share")
+        return {plan: pct for plan, pct in value.items() if pct is not None}
     if kind == "pace":
         if not isinstance(value, dict) or set(value) - {"on", "headroom_days"}:
             raise EditError(f"{where}: expected {{on, headroom_days}}")
@@ -156,6 +176,9 @@ def _apply(raw: dict, patch: dict, effective: dict) -> dict:
                         value = {"on": value.get("on", current["on"]),
                                  "headroom_days": value.get("headroom_days", current["headroom_days"])}
                         target.pop(True, None)  # a bare YAML `on:` key
+                    if key == "quota_share" and not value:
+                        target.pop(key, None)
+                        continue
                     target[key] = value
         elif top in TOP_FIELDS:
             if not isinstance(body, dict):
@@ -195,6 +218,11 @@ def _loosens(field: str, old: Any, new: Any) -> Optional[str]:
             return f"{field}: removes the budget (tracked, never enforced)"
         if old is not None and new is not None and new > old:
             return f"{field}: raises it from {old:g} to {new:g}"
+    if ".quota_share." in field:
+        if new is None and old is not None:
+            return f"{field}: removes the share (unlimited)"
+        if old is not None and new is not None and new > old:
+            return f"{field}: raises it from {old:g}% to {new:g}%"
     if field.startswith("enforce.") and old is True and new is False:
         return f"{field}: switches enforcement off"
     if field.endswith(".coding_agents") and new is True and old is not True:
@@ -248,7 +276,7 @@ def save(path: Path, *, version: str, changes: dict, reason: str, who: str,
             raise Conflict("the config changed since this page loaded it")
         config_mod.check_permissions(path)
         raw = yaml.safe_load(data)
-        old_cfg = config_mod.parse(raw, path)
+        old_cfg = config_mod.parse_text(data.decode("utf-8"), path)
         if not old_cfg.edit_enabled:
             raise EditError(old_cfg.edit_note or "editing is switched off in this file (edit.enabled: false)")
         old_view = view(old_cfg, version)
@@ -259,7 +287,9 @@ def save(path: Path, *, version: str, changes: dict, reason: str, who: str,
         except config_mod.ConfigError as exc:
             raise EditError(str(exc)) from exc
         before, after = _editable_leaves(old_view), _editable_leaves(view(new_cfg, ""))
-        changed = [(f, before.get(f), after[f]) for f in after if after[f] != before.get(f)]
+        # A quota share that was removed is a leaf only in `before`.
+        fields = list(after) + [f for f in before if f not in after]
+        changed = [(f, before.get(f), after.get(f)) for f in fields if after.get(f) != before.get(f)]
         if not changed:
             raise EditError("nothing changed")
         loosening = [m for f, o, n in changed if (m := _loosens(f, o, n))]

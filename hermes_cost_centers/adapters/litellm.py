@@ -25,7 +25,7 @@ from typing import Any, Iterator
 
 from ..ledger import BILLED, PRICED, Row, Tokens
 from ..pricing import PriceTable
-from .sql import _as_datetime
+from .sql import as_datetime as _as_datetime
 
 
 class LiteLLM:

@@ -2,7 +2,7 @@
 
 The CLI is the board's public interface, so admission and the resume pass use it
 rather than writing the board's database. Every card this package holds carries
-one of two markers at the start of its reason, and the resume pass touches only
+one of its markers at the start of its reason, and the resume pass touches only
 cards that do.
 """
 
@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 
 BLOCK_MARKER = "[cost-centers]"        # monthly budget spent: blocked, operator alerted
 PACE_MARKER = "[cost-centers:pace]"    # ahead of pace: scheduled, no alert
+QUOTA_MARKER = "[cost-centers:quota]"  # plan quota share used this week: scheduled, no alert
 
 
 def held_by_us(reason: Optional[str]) -> Optional[str]:
@@ -24,6 +25,8 @@ def held_by_us(reason: Optional[str]) -> Optional[str]:
     reason = (reason or "").lstrip()
     if reason.startswith(PACE_MARKER):
         return PACE_MARKER
+    if reason.startswith(QUOTA_MARKER):
+        return QUOTA_MARKER
     if reason.startswith(BLOCK_MARKER):
         return BLOCK_MARKER
     return None

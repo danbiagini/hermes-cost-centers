@@ -27,13 +27,41 @@ from ..pricing import PriceTable
 _NAMED = re.compile(r"(?<!:):(since|until)\b")
 
 
-def _as_datetime(value: Any) -> datetime:
+def as_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(value, tz=timezone.utc)
     parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def execute(url: str, query: str, params: dict[str, datetime],
+            where: str = "url") -> tuple[list[str], list[tuple]]:
+    """Run one read-only query; returns (column names, rows).
+
+    ``params`` are datetimes named in the query as ``:since`` / ``:until``.
+    SQLite gets them as ISO text, Postgres as timestamps.
+    """
+    if url.startswith("sqlite:///"):
+        path = url[len("sqlite:///"):]
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            cur = conn.execute(query, {k: v.isoformat() for k, v in params.items()})
+            return [d[0] for d in cur.description], cur.fetchall()
+        finally:
+            conn.close()
+    if url.startswith(("postgresql://", "postgres://")):
+        import psycopg  # optional dependency
+
+        # psycopg uses %-placeholders, so a literal % (LIKE 'x%') must be doubled first.
+        pg_query = _NAMED.sub(r"%(\1)s", query.replace("%", "%%"))
+        with psycopg.connect(url, connect_timeout=10) as conn:
+            conn.read_only = True
+            with conn.cursor() as cur:
+                cur.execute(pg_query, params)
+                return [d.name for d in cur.description], cur.fetchall()
+    raise ValueError(f"unsupported {where} scheme: {url.split(':', 1)[0]}")
 
 
 class Sql:
@@ -50,26 +78,7 @@ class Sql:
         self.prices = prices
 
     def _execute(self, since: datetime, until: datetime) -> tuple[list[str], list[tuple]]:
-        params = {"since": since, "until": until}
-        if self.url.startswith("sqlite:///"):
-            path = self.url[len("sqlite:///"):]
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
-            try:
-                cur = conn.execute(self.query, {k: v.isoformat() for k, v in params.items()})
-                return [d[0] for d in cur.description], cur.fetchall()
-            finally:
-                conn.close()
-        if self.url.startswith(("postgresql://", "postgres://")):
-            import psycopg  # optional dependency
-
-            # psycopg uses %-placeholders, so a literal % (LIKE 'x%') must be doubled first.
-            query = _NAMED.sub(r"%(\1)s", self.query.replace("%", "%%"))
-            with psycopg.connect(self.url, connect_timeout=10) as conn:
-                conn.read_only = True
-                with conn.cursor() as cur:
-                    cur.execute(query, params)
-                    return [d.name for d in cur.description], cur.fetchall()
-        raise ValueError(f"unsupported ledger.url scheme: {self.url.split(':', 1)[0]}")
+        return execute(self.url, self.query, {"since": since, "until": until}, "ledger.url")
 
     def rows(self, since: datetime, until: datetime) -> Iterator[Row]:
         names, records = self._execute(since, until)
@@ -90,7 +99,7 @@ class Sql:
                 cost = self.prices.price(model, tokens)
                 basis = PRICED if cost is not None else None
             yield Row(
-                ts=_as_datetime(r["ts"]),
+                ts=as_datetime(r["ts"]),
                 source=str(r["source"]),
                 model=model,
                 tokens=tokens,

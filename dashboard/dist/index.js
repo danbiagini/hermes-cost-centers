@@ -64,11 +64,11 @@
 
   const STATE_LABEL = { ok: "OK", wrap_up: "Wrap up", exhausted: "Exhausted", unset: "No budget" };
 
-  function Bar({ used, allowance, budget }) {
+  function Bar({ used, allowance, budget, of }) {
     if (!budget) return null;
     const w = Math.min(100, (used || 0) * 100);
     const a = allowance ? Math.min(100, (allowance / budget) * 100) : null;
-    return h("div", { className: "hcc-bar", title: pct(used) + " of budget" },
+    return h("div", { className: "hcc-bar", title: pct(used) + " of " + (of || "budget") },
       h("div", { className: "hcc-bar-fill" + (used >= 1 ? " hcc-over" : used >= 0.8 ? " hcc-warn" : ""), style: { width: w + "%" } }),
       a !== null && h("div", { className: "hcc-bar-pace", style: { left: a + "%" }, title: "pace allowance " + money(allowance) })
     );
@@ -189,6 +189,74 @@
     );
   }
 
+  // ---- Plans: subscription quota -------------------------------------------------
+  // A plan's usage is a percent of its windows, read now and then. The week's
+  // usage is split between cost centers by their runs' weight; a rise while no
+  // run was active is unattributed. A cost center past its share is held.
+
+  const READING_OLD_SECONDS = 6 * 3600;
+
+  function pctOf(x) {
+    return x === null || x === undefined ? "—" : (Math.round(x * 10) / 10) + "%";
+  }
+
+  function Window({ label, w }) {
+    return h("div", null,
+      h("div", { className: "hcc-big" }, w ? pctOf(w.used_pct) : "—"),
+      h("div", { className: "hcc-muted" }, label + (w && w.resets_at ? " · resets " + when(w.resets_at) : "")));
+  }
+
+  function Plan({ name, p }) {
+    const old = p.age_seconds !== null && p.age_seconds !== undefined && p.age_seconds > READING_OLD_SECONDS;
+    const rows = Object.entries(p.cost_centers || {}).sort(function (a, b) {
+      if (a[0] === "(no cost center)") return 1;
+      if (b[0] === "(no cost center)") return -1;
+      return b[1].used_pct - a[1].used_pct;
+    });
+    return h("div", { className: "hcc-plan" },
+      h("div", { className: "hcc-plan-head" },
+        h("strong", null, p.label), h("span", { className: "hcc-muted" }, " " + name),
+        p.login_ok === false && h("span", { className: "hcc-flag hcc-flag-bad" }, "login failed"),
+        p.login_ok === true && h("span", { className: "hcc-muted" }, " · login ok")),
+      !p.read_at ? h("div", { className: "hcc-banner" }, "No reading of this plan yet.")
+        : old ? h("div", { className: "hcc-banner" }, "Last reading " + ago(p.age_seconds) + " (" + when(p.read_at) + "): these figures are out of date.")
+        : null,
+      h("div", { className: "hcc-account" },
+        h(Window, { label: "five-hour window", w: p.windows && p.windows.five_hour }),
+        h(Window, { label: "weekly window", w: p.windows && p.windows.seven_day }),
+        p.read_at && !old && h("div", { className: "hcc-muted" }, "read " + ago(p.age_seconds))),
+      p.week && h("div", { className: "hcc-muted" }, "Week " + when(p.week.start) + " to " + when(p.week.end)),
+      h("table", { className: "hcc-table" },
+        h("thead", null, h("tr", null, ["Cost center", "Used of the week", "Share", "", "Runs", ""].map(function (t, i) { return h("th", { key: i }, t); }))),
+        h("tbody", null,
+          rows.map(function (kv) {
+            const c = kv[1];
+            return h("tr", { key: kv[0] },
+              h("td", null, kv[0]),
+              h("td", null, pctOf(c.used_pct)),
+              h("td", null, c.share_pct === null ? h("span", { className: "hcc-muted" }, "no share") : pctOf(c.share_pct)),
+              h("td", { className: "hcc-barcell" }, c.share_pct ? h(Bar, { used: c.used_pct / c.share_pct, budget: c.share_pct, of: "its share" }) : null),
+              h("td", null, c.runs),
+              h("td", null, c.spent && h("span", { className: "hcc-flag hcc-flag-bad", title: "its cards on this plan are held until the week resets" }, "Spent")));
+          }),
+          h("tr", { key: "(unattributed)" },
+            h("td", { className: "hcc-muted" }, "unattributed"),
+            h("td", null, pctOf(p.unattributed_pct)),
+            h("td", { className: "hcc-muted", colSpan: 4 }, "rises while no run was active: use outside this fleet")))));
+  }
+
+  function Plans({ state }) {
+    if (!("subscriptions" in state)) {
+      return h("div", { className: "hcc-muted" }, "No subscription plan is configured (subscriptions: in budgets.yaml).");
+    }
+    const plans = Object.entries(state.subscriptions || {}).sort(function (a, b) { return a[0] < b[0] ? -1 : 1; });
+    return h(C.Card, null,
+      h(C.CardHeader, null, h(C.CardTitle, null, "Plans")),
+      h(C.CardContent, null,
+        state.subscriptions_error && h("div", { className: "hcc-banner" }, "Plan readings not read: " + state.subscriptions_error),
+        plans.map(function (kv) { return h(Plan, { key: kv[0], name: kv[0], p: kv[1] }); })));
+  }
+
   // ---- Settings: edit budgets.yaml --------------------------------------------
   // The page sends only what changed, with the version it loaded and a reason.
   // The backend refuses a stale version (409), asks before anything that loosens
@@ -212,6 +280,10 @@
         monthly_usd: c.monthly_usd === null ? "" : String(c.monthly_usd),
         pace_on: c.pace.on, headroom_days: String(c.pace.headroom_days),
         coding_agents: c.coding_agents,
+        quota: Object.fromEntries(Object.keys(cfg.plans || {}).map(function (plan) {
+          const v = (c.quota_share || {})[plan];
+          return [plan, v === undefined || v === null ? "" : String(v)];
+        })),
       };
     });
     return {
@@ -248,6 +320,18 @@
       if (!(head >= 0)) return [null, name + ": headroom must be 0 or more days"];
       if (c.pace_on !== o.pace.on || head !== o.pace.headroom_days) f.pace = { on: c.pace_on, headroom_days: head };
       if (c.coding_agents !== o.coding_agents) f.coding_agents = c.coding_agents;
+      // Quota shares go as the whole mapping: a blank share is no share (unlimited).
+      const shares = {};
+      for (const plan of Object.keys(c.quota || {})) {
+        const v = numOrNull(c.quota[plan]);
+        if (v === null) continue;
+        if (!(v > 0 && v <= 100)) return [null, name + ": a quota share must be more than 0 and at most 100%, or blank"];
+        shares[plan] = v;
+      }
+      const before = o.quota_share || {};
+      const same = Object.keys(shares).length === Object.keys(before).length &&
+        Object.keys(shares).every(function (k) { return before[k] === shares[k]; });
+      if (!same) f.quota_share = shares;
       if (Object.keys(f).length) (ch.cost_centers = ch.cost_centers || {})[name] = f;
     }
     return [ch, null];
@@ -290,6 +374,10 @@
       centers[name] = Object.assign({}, centers[name], { [k]: v });
       setDraft(Object.assign({}, draft, { centers: centers }));
     }
+    function setQ(name, plan, v) {
+      setC(name, "quota", Object.assign({}, draft.centers[name].quota, { [plan]: v }));
+    }
+    const plans = Object.keys(cfg.plans || {}).sort();
     const [changes, invalid] = diff(cfg, draft);
     const dirty = changes && Object.keys(changes).length > 0;
 
@@ -342,7 +430,9 @@
           h(Field, { label: "Urgent: title markers" },
             h(TextIn, { value: draft.title_markers, width: "16rem", disabled: ro, onChange: function (v) { set("title_markers", v); } }))),
         h("table", { className: "hcc-table" },
-          h("thead", null, h("tr", null, ["Cost center", "Budget ($/month)", "Pace", "Headroom (days)", "Coding agents", "Sources", "Note"].map(function (t) { return h("th", { key: t }, t); }))),
+          h("thead", null, h("tr", null, ["Cost center", "Budget ($/month)", "Pace", "Headroom (days)", "Coding agents"]
+            .concat(plans.map(function (plan) { return "Share of " + cfg.plans[plan].label + " (% of week)"; }))
+            .concat(["Sources", "Note"]).map(function (t) { return h("th", { key: t }, t); }))),
           h("tbody", null, names.map(function (name) {
             const c = cfg.cost_centers[name], d = draft.centers[name];
             return h("tr", { key: name },
@@ -351,6 +441,10 @@
               h("td", null, h(Check, { checked: d.pace_on, disabled: ro, onChange: function (v) { setC(name, "pace_on", v); } })),
               h("td", null, h(TextIn, { value: d.headroom_days, width: "4rem", disabled: ro || !d.pace_on, onChange: function (v) { setC(name, "headroom_days", v); } })),
               h("td", null, h(Check, { checked: d.coding_agents, disabled: ro, onChange: function (v) { setC(name, "coding_agents", v); } })),
+              plans.map(function (plan) {
+                return h("td", { key: "q-" + plan }, h(TextIn, { value: d.quota[plan], width: "4rem", disabled: ro, placeholder: "no share",
+                  onChange: function (v) { setQ(name, plan, v); } }));
+              }),
               h("td", { className: "hcc-mono" }, c.sources.length ? c.sources.join(" ") : h("span", { className: "hcc-muted" }, "nothing bills here")),
               h("td", { className: "hcc-note", title: c.note || "" }, c.note || ""));
           }))),
@@ -409,6 +503,7 @@
       data.stale && h("div", { className: "hcc-banner" }, "The budget evaluator hasn't run for " + staleFor(data.age_seconds) + ". These figures are out of date."),
       h(Account, { data: data }),
       h(Centers, { state: data.state }),
+      h(Plans, { state: data.state }),
       h(Unattributed, { state: data.state }),
       h(Settings, { onSaved: function () { setTick(tick + 1); } }),
       h(Changes, { tick: tick })
@@ -420,9 +515,14 @@
     if (!data || !data.available) return null;
     const a = data.state.account;
     const exhausted = Object.values(data.state.cost_centers).filter(function (c) { return c.state === "exhausted"; }).length;
+    let spent = 0;
+    Object.values(data.state.subscriptions || {}).forEach(function (p) {
+      Object.values(p.cost_centers || {}).forEach(function (c) { if (c.spent) spent += 1; });
+    });
     return h("div", { className: "hcc-summary" },
       "Budgets: " + money(a.spend_usd) + (a.target_usd !== null ? " of " + money(a.target_usd) : "") + " this month" +
-      (exhausted ? " · " + exhausted + " exhausted" : "") + (data.stale ? " · evaluator stale" : ""));
+      (exhausted ? " · " + exhausted + " exhausted" : "") + (spent ? " · " + spent + " quota share" + (spent === 1 ? "" : "s") + " spent" : "") +
+      (data.stale ? " · evaluator stale" : ""));
   }
 
   window.__HERMES_PLUGINS__.register("hermes-cost-centers", BudgetsPage);

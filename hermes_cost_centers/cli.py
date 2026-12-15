@@ -16,6 +16,7 @@ from . import resume as resume_mod
 from . import sql_state
 from . import runs as runs_mod
 from . import state as state_mod
+from . import subscriptions as subs_mod
 from .adapters import get_adapter
 from .pricing import PriceTable
 from . import evaluator
@@ -39,6 +40,8 @@ def evaluate_once(cfg: config_mod.Config, now: datetime | None = None,
     # The agent plugin prices its own run's tokens with the same table, so the
     # operator's overrides reach it without a second copy.
     state["prices"] = PriceTable.from_config(cfg.pricing).published()
+    # Subscription plans: never raises; a source error is recorded in the state.
+    state.update(subs_mod.state_for(cfg, now))
     if write_detail:
         detail_mod.write(cfg.runs_dir, detail_mod.build(cfg, rows, month, now))
         prev = Month.containing(month.start - timedelta(seconds=1), cfg.timezone)
@@ -148,6 +151,20 @@ def cmd_status(args) -> int:
               f"{c['state']:<10} {pace}{flag}")
     if any(c["incomplete"] for c in state["cost_centers"].values()):
         print("\n* has unpriced usage: the spend shown is a floor")
+    if "subscriptions" in state:
+        print()
+        if state.get("subscriptions_error"):
+            print(f"subscriptions: not read: {state['subscriptions_error']}")
+        for name, p in sorted(state["subscriptions"].items()):
+            weekly = (p.get("windows") or {}).get("seven_day") or {}
+            used = "-" if not weekly else f"{weekly['used_pct']:g}%"
+            login = "  LOGIN FAILED" if p.get("login_ok") is False else ""
+            print(f"plan {name} ({p['label']}): week {used} used, "
+                  f"{p['unattributed_pct']:g}% unattributed{login}")
+            for cname, c in sorted(p["cost_centers"].items()):
+                share = "no share" if c["share_pct"] is None else f"share {c['share_pct']:g}%"
+                print(f"  {cname:<20} {c['used_pct']:>6g}%  {share}  {c['runs']} runs"
+                      + ("  SPENT" if c["spent"] else ""))
     if state["unattributed"]:
         print("\nunattributed sources (map them to a cost center in budgets.yaml):")
         for src, u in sorted(state["unattributed"].items()):
