@@ -3,6 +3,22 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
+## 0.4.1 — 2026-12-15
+
+### Added
+- **Plan use per day** in a cost center's detail, beside its daily spend: a bar
+  per plan per day, as a percent of that plan's week, with the month's total
+  and the share in the legend. Each week's attributed usage is split between
+  its runs by weight, as for the current week, and a run counts on the day it
+  ended (in the configured timezone). A run in a week whose reset was never
+  read is not counted. The run detail files carry it as `plans`; plan usage is
+  never added to the dollar figures.
+
+### Changed
+- The subscription source is read back to a week before the month began (at
+  least eight days, as before), once per cycle for both the state and the
+  detail.
+
 ## 0.4.0 — 2026-12-15
 
 ### Added

@@ -252,6 +252,91 @@ class TestSource:
         assert "plan team-claude (Team Claude plan): week 30% used" in out and "SPENT" in out
 
 
+# ---- per-day usage, for the detail chart ---------------------------------------------
+
+PREV_END = WEEK_START   # the week before resets where this one starts
+
+
+def reading_in(week_end, hours_into_week, used, plan="team-claude", resets=True):
+    t = week_end - timedelta(days=7) + timedelta(hours=hours_into_week)
+    return Reading(plan, "seven_day", used, week_end if resets else None, t, None)
+
+
+class TestDaily:
+    def two_weeks(self):
+        readings = [reading_in(PREV_END, 0, 0), reading_in(PREV_END, 100, 10),
+                    weekly(0, 0), weekly(10, 30, login_ok=None)]
+        runs = [run(-150, -149, "alpha", 1), run(-120, -119, "beta", 1),
+                run(1, 2, "alpha", 3), run(3, 4, "beta", 1)]
+        return readings, runs
+
+    def test_each_week_is_split_by_weight_and_counted_on_the_day_a_run_ended(self):
+        readings, runs = self.two_weeks()
+        got = subs.daily(cfg(), readings, runs, PREV_END - timedelta(days=7), WEEK_END)
+        assert got == {"alpha": {"team-claude": {"2031-03-03": 5.0, "2031-03-10": 22.5}},
+                       "beta": {"team-claude": {"2031-03-05": 5.0, "2031-03-10": 7.5}}}
+
+    def test_days_are_in_the_configured_timezone(self):
+        readings, runs = self.two_weeks()
+        c = cfg(extra="timezone: America/New_York\n")
+        got = subs.daily(c, readings, runs, WEEK_START - timedelta(days=1), WEEK_END)
+        # alpha's run ended 02:00 UTC on the 10th: still the 9th in New York.
+        assert got["alpha"]["team-claude"] == {"2031-03-09": 22.5}
+
+    def test_only_runs_inside_the_range_count(self):
+        readings, runs = self.two_weeks()
+        got = subs.daily(cfg(), readings, runs, WEEK_START, WEEK_END)
+        assert got == {"alpha": {"team-claude": {"2031-03-10": 22.5}},
+                       "beta": {"team-claude": {"2031-03-10": 7.5}}}
+
+    def test_a_line_with_no_cost_center_takes_its_part_but_is_not_listed(self):
+        got = subs.daily(cfg(), [weekly(0, 0), weekly(10, 20)],
+                         [run(1, 2, "alpha", 1), run(3, 4, "elsewhere", 1)], WEEK_START, WEEK_END)
+        assert got == {"alpha": {"team-claude": {"2031-03-10": 10.0}}}
+
+    def test_unattributed_rises_are_left_out(self):
+        got = subs.daily(cfg(), [weekly(0, 0), weekly(5, 10), weekly(20, 10), weekly(30, 25)],
+                         [run(1, 4, "alpha", 1)], WEEK_START, WEEK_END)
+        assert got == {"alpha": {"team-claude": {"2031-03-10": 10.0}}}
+
+    def test_a_week_with_no_reset_seen_is_not_counted(self):
+        got = subs.daily(cfg(), [reading_in(PREV_END, 0, 0, resets=False), reading_in(PREV_END, 50, 9, resets=False)],
+                         [run(-150, -149, "alpha", 1)], PREV_END - timedelta(days=7), WEEK_END)
+        assert got == {}
+
+    def test_resets_read_twice_are_one_week(self):
+        readings = [weekly(0, 0), Reading("team-claude", "seven_day", 30, WEEK_END + timedelta(minutes=2), at(10), None)]
+        got = subs.daily(cfg(), readings, [run(1, 2, "alpha", 1)], WEEK_START, WEEK_END)
+        assert got == {"alpha": {"team-claude": {"2031-03-10": 30.0}}}
+
+    def test_the_evaluator_writes_the_month_into_the_detail_files(self, hermes_home, write_config, tmp_path):
+        url = make_source(tmp_path / "plans.db", *self.two_weeks())
+        path = write_config(PLANS.replace("SQLITE_URL", url) + CENTERS
+                            + f"ledger: {{source: hermes-sessions, hermes_home: {hermes_home}}}\n"
+                            + f"state: {{path: {tmp_path}/s/state.json}}\n")
+        c = config.load(path)
+        st = cli.evaluate_once(c, now=NOW, write_detail=True)
+        assert st["subscriptions"]["team-claude"]["cost_centers"]["alpha"]["used_pct"] == 22.5
+        from hermes_cost_centers import detail
+        a = detail.read(c.runs_dir, "2031-03", "alpha")
+        assert a["plans"]["team-claude"]["daily_pct"] == {"2031-03-03": 5.0, "2031-03-10": 22.5}
+
+    def test_the_detail_file_carries_the_plans_never_in_dollars(self):
+        from hermes_cost_centers import detail
+        from hermes_cost_centers.evaluator import Month
+        c = cfg()
+        month = Month.containing(NOW, c.timezone)
+        days = subs.daily(c, *self.two_weeks(), month.start, month.end)
+        out = detail.build(c, [], month, NOW, days)
+        assert out["alpha"]["plans"]["team-claude"] == {
+            "label": "Team Claude plan", "share_pct": 20.0,
+            "daily_pct": {"2031-03-03": 5.0, "2031-03-10": 22.5}}
+        assert out["alpha"]["plans"]["team-codex"]["daily_pct"] == {}
+        assert out["gamma"]["plans"]["team-claude"] == {"label": "Team Claude plan", "share_pct": None, "daily_pct": {}}
+        assert out["alpha"]["daily_usd"] == {}
+        assert "plans" not in detail.build(c, [], month, NOW)["alpha"]
+
+
 # ---- admission and resume -----------------------------------------------------------
 
 def budget_state(alpha_used=25.0, generated=NOW, week_end=WEEK_END, error=None):

@@ -27,7 +27,12 @@ def _file(runs_dir: Path, month_label: str, name: str) -> Path:
     return Path(runs_dir) / month_label / (urllib.parse.quote(name, safe="") + ".json")
 
 
-def build(config: Config, rows: Iterable[Row], month: Month, now: datetime) -> dict[str, dict]:
+def build(config: Config, rows: Iterable[Row], month: Month, now: datetime,
+          plan_days: Optional[dict] = None) -> dict[str, dict]:
+    """``plan_days`` is ``subscriptions.daily`` for the month; with it, and
+    plans configured, each file also carries ``plans``: per plan its label,
+    the cost center's quota share and its usage per day (a percent of that
+    plan's week). Plan usage is never added to the dollar figures."""
     by_center: dict[str, list[Row]] = {name: [] for name in config.cost_centers}
     for r in rows:
         if not month.start <= r.ts < month.end:
@@ -51,6 +56,13 @@ def build(config: Config, rows: Iterable[Row], month: Month, now: datetime) -> d
             "run_count": len(built),
             "runs": [r.as_dict() for r in built[:MAX_RUNS]],
         }
+        if config.subscriptions is not None and plan_days is not None:
+            center = config.cost_centers[name]
+            out[name]["plans"] = {
+                plan: {"label": p.label,
+                       "share_pct": center.quota_share.get(plan),
+                       "daily_pct": plan_days.get(name, {}).get(plan, {})}
+                for plan, p in sorted(config.subscriptions.plans.items())}
     return out
 
 

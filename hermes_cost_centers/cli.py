@@ -41,14 +41,36 @@ def evaluate_once(cfg: config_mod.Config, now: datetime | None = None,
     # operator's overrides reach it without a second copy.
     state["prices"] = PriceTable.from_config(cfg.pricing).published()
     # Subscription plans: never raises; a source error is recorded in the state.
-    state.update(subs_mod.state_for(cfg, now))
+    # Read back to the week before the month began, for the detail's daily chart.
+    fetched = _fetch_plans(cfg, min(now - subs_mod.LOOKBACK, month.start - subs_mod.WEEK))
+    state.update(subs_mod.state_for(cfg, now, fetched=fetched))
     if write_detail:
-        detail_mod.write(cfg.runs_dir, detail_mod.build(cfg, rows, month, now))
+        detail_mod.write(cfg.runs_dir, detail_mod.build(cfg, rows, month, now,
+                                                        _plan_days(cfg, fetched, month)))
         prev = Month.containing(month.start - timedelta(seconds=1), cfg.timezone)
         if detail_mod.needs_final_write(cfg.runs_dir, cfg, prev):
             prev_rows = list(adapter.rows(prev.start, prev.end))
-            detail_mod.write(cfg.runs_dir, detail_mod.build(cfg, prev_rows, prev, now))
+            prev_fetched = _fetch_plans(cfg, prev.start - subs_mod.WEEK)
+            detail_mod.write(cfg.runs_dir, detail_mod.build(cfg, prev_rows, prev, now,
+                                                            _plan_days(cfg, prev_fetched, prev)))
     return state
+
+
+def _fetch_plans(cfg: config_mod.Config, since: datetime):
+    """The plans' readings and runs, or None (no plans, or the source failed:
+    state_for then records the error)."""
+    if cfg.subscriptions is None:
+        return None
+    try:
+        return subs_mod.fetch(cfg, since)
+    except Exception:
+        return None
+
+
+def _plan_days(cfg: config_mod.Config, fetched, month: Month):
+    if fetched is None:
+        return None
+    return subs_mod.daily(cfg, fetched[0], fetched[1], month.start, month.end)
 
 
 def publish(cfg: config_mod.Config, state: dict) -> list[str]:

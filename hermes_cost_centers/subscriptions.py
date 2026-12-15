@@ -166,6 +166,64 @@ def attribute(attributed: float, runs: list[Run], centers: Iterable[str]) -> dic
     return out
 
 
+def _week_split(weekly: list[Reading], plan_runs: list[Run], start: datetime,
+                end: datetime) -> tuple[float, list[Run]]:
+    """The attributed percent of the week [start, end), and the week's runs."""
+    in_week = [r for r in weekly if start <= r.read_at < end]
+    total = in_week[-1].used_pct if in_week else 0.0
+    week_runs = [r for r in plan_runs if start <= r.ended < end]
+    unattributed = min(total, unattributed_pct(in_week, plan_runs))
+    attributed = max(0.0, total - unattributed) if week_runs else 0.0
+    return attributed, week_runs
+
+
+def _week_ends(weekly: list[Reading]) -> list[datetime]:
+    """Each distinct week a plan has reported, by its reset time. Two resets
+    within an hour of each other are the same week, read twice."""
+    ends: list[datetime] = []
+    for t in sorted(r.resets_at for r in weekly if r.resets_at):
+        if not ends or t - ends[-1] > timedelta(hours=1):
+            ends.append(t)
+        else:
+            ends[-1] = t
+    return ends
+
+
+def daily(cfg: Config, readings: list[Reading], runs: list[Run], start: datetime,
+          end: datetime) -> dict[str, dict[str, dict[str, float]]]:
+    """Each cost center's plan usage per day, as a percent of that plan's week.
+
+    Returns {center: {plan: {"YYYY-MM-DD": pct}}}, days in the config's
+    timezone, for runs that ended in [start, end). Each week's attributed
+    percent is split between its runs by weight, as for the current week, and
+    a run's part counts on the day it ended. A run in a week the plan never
+    reported a reset for is not counted. Runs whose line names no cost center
+    are left out.
+    """
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for plan_name in cfg.subscriptions.plans if cfg.subscriptions else {}:
+        weekly = sorted((r for r in readings if r.subscription == plan_name and r.window == SEVEN_DAY),
+                        key=lambda r: r.read_at)
+        plan_runs = [r for r in runs if r.subscription == plan_name]
+        for week_end in _week_ends(weekly):
+            week_start = week_end - WEEK
+            if week_end <= start or week_start >= end:
+                continue
+            attributed, week_runs = _week_split(weekly, plan_runs, week_start, week_end)
+            if not week_runs:
+                continue
+            total_w = sum(r.weight for r in week_runs)
+            for run in week_runs:
+                if run.line not in cfg.cost_centers or not start <= run.ended < end:
+                    continue
+                part = attributed * (run.weight / total_w if total_w > 0 else 1 / len(week_runs))
+                day = run.ended.astimezone(cfg.timezone).strftime("%Y-%m-%d")
+                days = out.setdefault(run.line, {}).setdefault(plan_name, {})
+                days[day] = days.get(day, 0.0) + part
+    return {c: {p: {d: _round(v) for d, v in sorted(days.items())} for p, days in plans.items()}
+            for c, plans in out.items()}
+
+
 def plan_state(cfg: Config, plan_name: str, readings: list[Reading], runs: list[Run],
                now: datetime) -> dict:
     plan = cfg.subscriptions.plans[plan_name]
@@ -205,9 +263,7 @@ def plan_state(cfg: Config, plan_name: str, readings: list[Reading], runs: list[
         out["week"] = {"start": _iso(start), "end": _iso(end)}
         in_week = [r for r in weekly if start <= r.read_at < end]
         total = in_week[-1].used_pct if in_week else 0.0
-        week_runs = [r for r in plan_runs if start <= r.ended < end]
-        unattributed = min(total, unattributed_pct(in_week, plan_runs))
-        attributed = max(0.0, total - unattributed) if week_runs else 0.0
+        attributed, week_runs = _week_split(weekly, plan_runs, start, end)
         out["attributed_pct"] = _round(attributed)
         out["unattributed_pct"] = _round(total - attributed)
         used = attribute(attributed, week_runs, cfg.cost_centers)
@@ -231,14 +287,21 @@ def evaluate(cfg: Config, readings: list[Reading], runs: list[Run], now: datetim
     return {name: plan_state(cfg, name, readings, runs, now) for name in cfg.subscriptions.plans}
 
 
-def state_for(cfg: Config, now: datetime, reader=read_source) -> dict:
+def fetch(cfg: Config, since: datetime, reader=read_source) -> tuple[list[Reading], list[Run]]:
+    """Readings and runs since ``since``. Raises on a source error."""
+    return reader(dict(cfg.subscriptions.source), since)
+
+
+def state_for(cfg: Config, now: datetime, reader=read_source,
+              fetched: Optional[tuple[list[Reading], list[Run]]] = None) -> dict:
     """The keys this adds to the budget state. Never raises: a source that
     can't be read is reported as ``subscriptions_error``, and the plans are
-    still listed, with no readings."""
+    still listed, with no readings. ``fetched`` is data already read (it must
+    reach back at least LOOKBACK); otherwise this reads it."""
     if cfg.subscriptions is None:
         return {}
     try:
-        readings, runs = reader(dict(cfg.subscriptions.source), now - LOOKBACK)
+        readings, runs = fetched if fetched is not None else fetch(cfg, now - LOOKBACK, reader)
         return {"subscriptions": evaluate(cfg, readings, runs, now)}
     except Exception as exc:
         try:

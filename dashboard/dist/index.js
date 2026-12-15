@@ -121,6 +121,56 @@
     );
   }
 
+  // Plan usage per day, beside the dollar chart and never added to it. Each
+  // plan keeps its colour by its place in the (name-sorted) list, so a colour
+  // always means the same plan.
+  const PLAN_SLOTS = 4;
+
+  function PlanDaily({ month, plans }) {
+    const entries = Object.entries(plans || {});
+    const used = entries.filter(function (kv) {
+      return Object.keys(kv[1].daily_pct || {}).length > 0 || kv[1].share_pct !== null;
+    });
+    if (!used.length) return null;
+    const parts = month.split("-");
+    const n = new Date(Number(parts[0]), Number(parts[1]), 0).getDate();
+    const keys = [];
+    for (let d = 1; d <= n; d++) keys.push([d, month + "-" + (d < 10 ? "0" + d : d)]);
+    let top = 0.0001;
+    entries.forEach(function (kv) {
+      Object.values(kv[1].daily_pct || {}).forEach(function (v) { top = Math.max(top, v); });
+    });
+    const H = 56;
+    const label = function (d) { return new Date(Number(parts[0]), Number(parts[1]) - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
+    const slot = function (i) { return "hcc-plan-c" + (i < PLAN_SLOTS ? i : "x"); };
+    return h("div", { className: "hcc-chart" },
+      h("div", { className: "hcc-chart-head" },
+        h("span", null, "Plan use per day, " + month),
+        h("span", { className: "hcc-muted" }, "% of each plan's week · top of scale " + pctOf(top))),
+      h("div", { className: "hcc-days", style: { height: H + "px" } },
+        keys.map(function (k) {
+          return h("div", { key: k[1], className: "hcc-day-group" },
+            entries.map(function (kv, i) {
+              const v = (kv[1].daily_pct || {})[k[1]] || 0;
+              return h("div", { key: kv[0], className: "hcc-pday " + (v > 0 ? slot(i) : "hcc-day-empty"),
+                title: label(k[0]) + " · " + kv[1].label + ": " + pctOf(v) + " of the week",
+                style: { height: (v > 0 ? Math.max(2, (v / top) * H) : 1) + "px" } });
+            }));
+        })),
+      h("div", { className: "hcc-axis" },
+        h("span", null, label(1)), h("span", null, label(Math.ceil(n / 2))), h("span", null, label(n))),
+      h("div", { className: "hcc-legend" },
+        entries.map(function (kv, i) {
+          const total = Object.values(kv[1].daily_pct || {}).reduce(function (t, v) { return t + v; }, 0);
+          return h("span", { key: kv[0], className: "hcc-legend-item" },
+            h("span", { className: "hcc-swatch " + slot(i) }),
+            kv[1].label + ": " + pctOf(total) + " of a week this month" +
+              (kv[1].share_pct !== null ? " (share " + pctOf(kv[1].share_pct) + " a week)" : ""));
+        })),
+      h("div", { className: "hcc-muted" }, "Flat-fee plans: not in the dollar spend.")
+    );
+  }
+
   function Runs({ name, budget }) {
     const [data, setData] = useState(null);
     const [err, setErr] = useState(null);
@@ -130,7 +180,9 @@
     if (err) return h("div", { className: "hcc-error" }, err);
     if (!data) return h("div", { className: "hcc-muted" }, "Loading runs…");
     return h("div", { className: "hcc-detail" },
-      h(Daily, { month: data.month, daily: data.daily_usd, budget: budget }),
+      h("div", { className: "hcc-charts" },
+        h(Daily, { month: data.month, daily: data.daily_usd, budget: budget }),
+        h(PlanDaily, { month: data.month, plans: data.plans })),
       h("table", { className: "hcc-table hcc-runs" },
         h("thead", null, h("tr", null, ["Started", "Cost", "Subagents", "Models", "Run"].map(function (t) { return h("th", { key: t }, t); }))),
         h("tbody", null, data.runs.map(function (r) {
