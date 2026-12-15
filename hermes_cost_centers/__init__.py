@@ -1,3 +1,3 @@
 """Cost accounting and budgets for a Hermes agent fleet."""
 
-__version__ = "0.2.2"
+__version__ = "0.4.0"

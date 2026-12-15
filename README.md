@@ -28,6 +28,11 @@ and the backstop) is built and ships switched off, in dry-run.
   it (see Enforce).
 - **Awareness.** An optional plugin per profile lets the agent see its own
   budget and this run's spend, so it can size its work to what's left.
+- **Subscription plans.** A flat-fee plan's usage is a percent of its windows,
+  not dollars. The tab's **Plans** panel shows each plan's five-hour and weekly
+  usage, splits the week between cost centers, and admission holds a cost
+  center's cards once it has used its `quota_share` of the week (see
+  Subscription plans).
 
 ## Planned
 
@@ -90,9 +95,10 @@ enforce: {admission: false, backstop: false}   # flip each to true when ready
   decision is appended to `<state dir>/admission.jsonl`. Any error means allow.
 - **The resume pass**, each evaluator cycle (`kanban: {resume: true}`): Hermes's
   `scheduled` state has no wake-up time, so the evaluator releases the cards it
-  held once their cost center is back on pace, and its budget blocks on the 1st
-  or when you raise the budget. It touches only cards whose latest hold reason
-  starts with one of its two markers.
+  held once their cost center is back on pace, its budget blocks on the 1st
+  or when you raise the budget, and its quota holds once the cost center is
+  within its plan share again. It touches only cards whose latest hold reason
+  starts with one of its markers.
 - **The backstop**, at the model endpoint: with `state.sql` set, the evaluator
   also writes a `budget_state` table (one row per source; DDL in
   `hermes_cost_centers/sql_state.py`). `hermes_cost_centers.backstop.Backstop`
@@ -228,10 +234,76 @@ reports spend can read these instead of summing the ledger a second time. To
 fill them, the evaluator reads the ledger from 7 days (or `projection_days`, if
 longer) before now, and only the current month counts toward spend.
 
+### Subscription plans
+
+Optional. Without a `subscriptions:` section nothing changes: the tab says no
+plan is configured, and admission works on dollars only.
+
+```yaml
+subscriptions:
+  source:                        # a database you fill; read-only, like the sql ledger
+    url_env: PLAN_DB_URL         # or url: sqlite:///… / postgresql://…
+    readings_query: >
+      SELECT subscription, window, used_pct, resets_at, read_at, login_ok
+      FROM plan_reading WHERE read_at >= :since
+    runs_query: >
+      SELECT run_id, subscription, line, card, role, started, ended, weight
+      FROM plan_run WHERE ended >= :since
+  plans:
+    team-claude: {label: "Team Claude plan", workers: [reviewer, planner]}
+    team-codex:  {label: "Team Codex plan",  workers: [implementer]}
+cost_centers:
+  alpha:
+    monthly_usd: 40
+    quota_share: {team-claude: 20, team-codex: 50}   # percent of the plan's week; absent = unlimited
+```
+
+- A **reading** is how much of a window was used when it was read: `window` is
+  `five_hour` or `seven_day`, `used_pct` is 0 to 100, `resets_at` is when that
+  window resets, and `login_ok` says whether the plan's login worked (or NULL).
+- A **run** is one use of the plan: `line` is the cost center it bills to (the
+  board's name), `started`/`ended` bound it, and `weight` is a non-negative
+  number your writer computes (from tokens, say) to share the week out.
+- `:since` is about eight days ago: enough for a whole week. Timestamps are
+  `timestamptz` in Postgres and ISO text in SQLite.
+- Plan names are unique, a worker is on at most one plan, a `quota_share` key
+  must be a configured plan, and a share is more than 0 and at most 100.
+
+**Attribution.** The week ends at the latest weekly reading's `resets_at` and
+starts seven days before. Within it:
+
+- U is the latest weekly `used_pct`.
+- Between two consecutive weekly readings, a rise while no run was active is
+  **unattributed**: something outside the fleet used the plan. A fall is a
+  reset and counts as 0.
+- **Attributed** is U less the unattributed part, and is split between cost
+  centers by the weight of their runs that ended in the week (by run count if
+  every weight is 0). With no runs, nothing is attributed.
+- A run whose `line` names no cost center counts under `(no cost center)`.
+- A cost center has **spent** its share when its part of the week reaches its
+  `quota_share` for that plan.
+
+The state carries this under `subscriptions.<plan>`: the label, the latest
+reading's time, age and login health, both windows, the week, the attributed
+and unattributed percents, and per cost center `used_pct`, `share_pct`,
+`spent` and `runs`. If the source can't be read, the state records
+`subscriptions_error` and everything else is evaluated as usual.
+
+**Admission and resume.** A plan's workers are not dollar sources. When one of
+them is about to start a card, the card is charged to the cost center its
+board is named for. If that cost center has spent its share of the plan's week,
+the card is **held** (`scheduled`, reason `[cost-centers:quota] …`, no alert)
+until the week resets; otherwise it runs, and no dollar check applies. The
+resume pass releases a quota hold once the cost center is no longer spent: the
+week rolled over, or its share was raised or removed, or the worker left the
+plan. Missing or stale state allows, and with `enforce.admission: false` the
+decision is only recorded, as for budgets.
+
 ### Editing on the Budgets page
 
 The tab's **Settings** card edits `budgets.yaml` in place:
-- per cost center: the monthly budget, pace and headroom, and `coding_agents`;
+- per cost center: the monthly budget, pace and headroom, `coding_agents`, and
+  a quota share per configured plan (blank is no share: unlimited);
 - for the install: the account target, the wrap-up threshold, the enforcement
   switches and the urgent-card rules.
 
@@ -241,8 +313,9 @@ Every save:
 - needs a reason, which is added, dated, to the front of each changed cost
   center's `note`;
 - is refused if the file changed since the page loaded it;
-- asks for confirmation if it loosens a limit (raises or removes a budget,
-  switches enforcement off, or lets a cost center start coding agents);
+- asks for confirmation if it loosens a limit (raises or removes a budget or a
+  quota share, switches enforcement off, or lets a cost center start coding
+  agents);
 - is validated with the evaluator's own parser, and written atomically, keeping
   the file's owner and mode;
 - appends one line per changed field to `changes.jsonl` beside the state. The

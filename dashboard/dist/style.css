@@ -35,3 +35,8 @@
 .hcc-input:disabled { opacity: 0.6; }
 .hcc-note { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.75; font-size: 0.85em; }
 .hcc-save { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; margin: 1rem 0 0.5rem; }
+.hcc-plan { display: flex; flex-direction: column; gap: 0.5rem; padding-bottom: 1rem; margin-bottom: 1rem; border-bottom: 1px solid rgba(127, 127, 127, 0.2); }
+.hcc-plan:last-child { border-bottom: none; margin-bottom: 0; }
+.hcc-plan-head { display: flex; align-items: baseline; gap: 0.4rem; }
+.hcc-flag { display: inline-block; padding: 0.05rem 0.45rem; border-radius: 999px; font-size: 0.8em; font-weight: 500; }
+.hcc-flag-bad { background: rgba(220, 38, 38, 0.15); border: 1px solid rgba(220, 38, 38, 0.5); color: rgb(220, 38, 38); }
