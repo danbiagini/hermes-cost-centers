@@ -32,7 +32,8 @@ and the backstop) is built and ships switched off, in dry-run.
   not dollars. The tab's **Plans** panel shows each plan's five-hour and weekly
   usage, splits the week between cost centers, and admission holds a cost
   center's cards once it has used its `quota_share` of the week (see
-  Subscription plans).
+  Subscription plans). A cost center's detail shows its plan use per day
+  beside its daily spend, as a percent of each plan's week, never as dollars.
 
 ## Planned
 
@@ -264,7 +265,8 @@ cost_centers:
 - A **run** is one use of the plan: `line` is the cost center it bills to (the
   board's name), `started`/`ended` bound it, and `weight` is a non-negative
   number your writer computes (from tokens, say) to share the week out.
-- `:since` is about eight days ago: enough for a whole week. Timestamps are
+- `:since` reaches back to a week before the month began (and at least eight
+  days), so each day of the month can be shown. Timestamps are
   `timestamptz` in Postgres and ISO text in SQLite.
 - Plan names are unique, a worker is on at most one plan, a `quota_share` key
   must be a configured plan, and a share is more than 0 and at most 100.

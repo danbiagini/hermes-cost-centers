@@ -17,7 +17,27 @@
 .hcc-bar-fill.hcc-over { background: rgb(220, 38, 38); }
 .hcc-bar-pace { position: absolute; top: -3px; width: 2px; height: 14px; background: currentColor; opacity: 0.6; }
 .hcc-detail { padding: 0.5rem 0; }
+.hcc-charts { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; align-items: flex-start; }
+.hcc-charts > .hcc-chart { flex: 1 1 300px; }
 .hcc-chart { margin-bottom: 0.75rem; max-width: 720px; }
+.hcc-day-group { flex: 1; display: flex; align-items: flex-end; gap: 1px; height: 100%; }
+.hcc-pday { flex: 1; border-radius: 2px 2px 0 0; }
+.hcc-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.8em; margin-top: 0.35rem; }
+.hcc-legend-item { display: inline-flex; align-items: center; gap: 0.35rem; }
+.hcc-swatch { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 2px; }
+/* Plan colours: categorical slots after the dollar chart's blue, so a colour
+   never reads as dollars. Checked for colour-vision separation in both modes. */
+.hcc-plan-c0 { background: #f47230; }
+.hcc-plan-c1 { background: #00b894; }
+.hcc-plan-c2 { background: #f2a600; }
+.hcc-plan-c3 { background: #ee7fac; }
+.hcc-plan-cx { background: rgba(127, 127, 127, 0.7); }
+@media (prefers-color-scheme: dark) {
+  .hcc-plan-c0 { background: #e76624; }
+  .hcc-plan-c1 { background: #00a888; }
+  .hcc-plan-c2 { background: #d28e05; }
+  .hcc-plan-c3 { background: #e24d8b; }
+}
 .hcc-chart-head { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.85em; margin-bottom: 0.35rem; }
 .hcc-days { position: relative; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid rgba(127, 127, 127, 0.4); }
 .hcc-day { flex: 1; background: rgb(59, 130, 246); border-radius: 2px 2px 0 0; }
