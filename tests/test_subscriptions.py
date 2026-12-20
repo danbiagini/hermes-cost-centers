@@ -394,6 +394,14 @@ class TestAdmission:
         d = self.d(budget_state(alpha_used=10))
         assert d.action == "allow"   # alpha's dollars are exhausted, but a worker is no dollar source
 
+    def test_an_allow_never_says_quota(self):
+        # The allow line reaches a crashed worker's last output, and Hermes's
+        # respawn guard reads "quota" there as a quota wall: the card is never
+        # run again, and isn't blocked either.
+        d = self.d(budget_state(alpha_used=10))
+        assert d.reason == "reviewer runs on Team Claude plan: within its share of the plan's week"
+        assert "quota" not in d.reason.lower()
+
     @pytest.mark.parametrize("profile,board", [
         ("implementer", "alpha"),    # alpha's team-codex share has no usage in the state
         ("reviewer", "gamma"),       # gamma has no team-claude share: unlimited
