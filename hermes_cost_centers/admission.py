@@ -90,7 +90,9 @@ def decide_quota(cfg: Config, state: dict, profile: str, board_name: Optional[st
     plan = q["plan"]
     center = board_name if board_name in cfg.cost_centers else None
     if not q["spent"]:
-        return Decision(ALLOW, f"{profile} runs on {plan.label}: within its quota share", center)
+        # No "quota" in an allow: the line reaches a crashed worker's last output,
+        # and Hermes's respawn guard reads that word as a quota wall.
+        return Decision(ALLOW, f"{profile} runs on {plan.label}: within its share of the plan's week", center)
     return Decision(HOLD, (
         f"{QUOTA_MARKER} {center} has used {_pct(q['used_pct'])} of {plan.label}'s week "
         f"(share {_pct(q['share_pct'])}); eligible again {q['week_end']}"), center)

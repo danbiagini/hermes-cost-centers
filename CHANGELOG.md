@@ -3,6 +3,15 @@
 Releases are tagged `vX.Y.Z`. Pin a tag, not a branch: an install should change
 only when you choose to take a release.
 
+## 0.4.2 — 2026-12-20
+
+### Fixed
+- **An allowed plan worker's admission line no longer says "quota".** It was
+  "within its quota share", and the line reaches a worker's output. When the
+  worker crashed, Hermes's respawn guard read "quota" in its last output as a
+  quota wall and never ran the task again, without blocking it either. It now
+  says "within its share of the plan's week".
+
 ## 0.4.1 — 2026-12-15
 
 ### Added
